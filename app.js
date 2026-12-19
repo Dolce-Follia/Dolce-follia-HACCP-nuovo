@@ -1,0 +1,2330 @@
+let state = {
+  operator: "Cristian",
+  operators: [...DEFAULT_OPERATORS],
+  materials: [],
+  recipes: [],
+  batches: [],
+  auditLogs: [],
+  archivedLots: [],
+  barcodeMap: {},
+  lastLotSeqByDate: {},
+  updatedAt: new Date().toISOString()
+};
+
+let activeCloudRowId = "main";
+let currentRecipeRows = [];
+let scanTargetContext = null;
+let codeReader = null;
+let activeStream = null;
+let lastCloudError = "";
+let pendingPhotoDataUrl = "";
+let pendingLinkMatId = "";
+let pendingLinkEan = "";
+let currentTourStep = 0;
+let ddtParsedItems = [];
+let isSavingProduction = false;
+let toastTimer = null;
+let lastArchivedLotUndo = null;
+
+const TOUR_STEPS = [
+  {
+    badge: "Passo 1 di 6 • Operatore & Ricetta",
+    title: "1. Scegli chi sei e il dolce da produrre",
+    desc: "Tocca il tuo nome (Cristian, Hansser o Michele), poi scegli la ricetta dal menu (es. Pan di Spagna Bianco) oppure premi 'Nuova Ricetta al Volo'.",
+    mockup: `<div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:10px;">
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
+        <span style="flex:1;text-align:center;padding:6px;border-radius:8px;border:2px solid #b45309;background:#fef3c7;font-weight:700;font-size:12px;">👨‍🍳 Cristian</span>
+        <span style="flex:1;text-align:center;padding:6px;border-radius:8px;border:1px solid #cbd5e1;font-size:12px;">Hansser</span>
+        <span style="flex:1;text-align:center;padding:6px;border-radius:8px;border:1px solid #cbd5e1;font-size:12px;">Michele</span>
+      </div>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;font-size:12px;font-weight:700;">🍰 PAN DI SPAGNA BIANCO</div>
+      <div style="margin-top:6px;font-size:12px;color:#0369a1;font-family:monospace;font-weight:700;">Lotto Finale: 161226-01</div>
+    </div>`
+  },
+  {
+    badge: "Passo 2 di 6 • Multi-Lotto & Marche",
+    title: "2. Scegli Lotto e Marca dal menu verde",
+    desc: "Se in laboratorio ci sono 2 sacchi con lotti diversi o due marche diverse (es. Molino Pasini e Caputo), scegli dal menu verde quale lotto usi oggi.",
+    mockup: `<div style="background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:10px;">
+      <div style="font-weight:700;font-size:13px;">Farina Tipo "00" Torta <span style="background:#dcfce7;color:#166534;font-size:10px;padding:2px 6px;border-radius:6px;">2 Lotti / Marche</span></div>
+      <div style="margin-top:6px;background:#f0fdf4;border:1.5px solid #15803d;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:700;color:#14532d;">
+        ▼ Lotto: 310727 — Molino Pasini (Scad. 31/07/2027)
+      </div>
+    </div>`
+  },
+  {
+    badge: "Passo 3 di 6 • Carico DDT da Foto",
+    title: "3. Carica un'intera Bolla/DDT con una Foto",
+    desc: "In 'Lotti Ingresso', scatta una foto alla bolla del fornitore: l'app legge fornitore, prodotti, lotti e scadenze e li carica tutti insieme!",
+    mockup: `<div style="background:#f0f9ff;border:1.5px solid #0369a1;border-radius:10px;padding:10px;text-align:center;">
+      <div style="font-size:24px;">📄📸</div>
+      <div style="font-weight:700;font-size:12px;color:#075985;margin-top:4px;">DDT Agrovo / Saima / Pasini</div>
+      <div style="font-size:11px;color:#0c4a6e;margin-top:2px;">Estrazione automatica multi-riga in 1 clic</div>
+    </div>`
+  },
+  {
+    badge: "Passo 4 di 6 • Semilavorati Interni",
+    title: "4. Richiama Crema, Frolla o Pan di Spagna",
+    desc: "Quando farcisci una torta o prepari pasticcini, premi '+ Semilavorato Interno' per collegare il lotto della crema o base prodotta in precedenza.",
+    mockup: `<div style="background:#f5f3ff;border-left:4px solid #6d28d9;border-radius:10px;padding:10px;">
+      <div style="font-weight:700;font-size:12px;color:#5b21b6;">🍰 CREMA PASTICCERA [SEMILAVORATO]</div>
+      <div style="font-size:11px;font-family:monospace;color:#0369a1;margin-top:4px;">Lotto Interno: 161226-01 (Prod. 16/12/2026)</div>
+    </div>`
+  },
+  {
+    badge: "Passo 5 di 6 • PDF 1 Pagina & Etichette",
+    title: "5. Scarica il PDF A4 o Stampa l'Etichetta",
+    desc: "Premi 'Registra & Scarica File PDF' per avere subito la scheda HACCP pulita su 1 pagina (pronta per WhatsApp) oppure stampa l'etichetta 62×29 mm.",
+    mockup: `<div style="background:#fff;border:1px solid #374151;border-radius:8px;padding:10px;display:flex;justify-content:space-between;align-items:center;">
+      <div style="font-size:11px;"><strong>SCHEDA RINTRACCIABILITÀ</strong><br/>1 Pagina A4 • Tabella Pulita</div>
+      <div style="background:#f1f5f9;border:1px solid #111827;padding:4px 8px;font-weight:900;font-size:14px;">161226-01</div>
+    </div>`
+  },
+  {
+    badge: "Passo 6 di 6 • Report Mensili & Annuali",
+    title: "6. Report Mensili & Annuali per ASL e Sede",
+    desc: "Nella scheda 'Registro ASL' puoi scaricare in qualsiasi momento il riepilogo PDF di tutto il mese o dell'intero anno, oppure l'archivio Excel.",
+    mockup: `<div style="background:#f0f9ff;border:1px solid #0369a1;border-radius:10px;padding:10px;text-align:center;">
+      <div style="font-weight:700;font-size:12px;color:#075985;">📄 Report Mensile PDF • 📚 Report Annuale PDF</div>
+      <div style="font-size:11px;color:#0c4a6e;margin-top:4px;">Sincronizzato su tutti i dispositivi del laboratorio</div>
+    </div>`
+  }
+];
+
+function getLocalTodayISO() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatDateIT(isoDate) {
+  if (!isoDate) return "";
+  const parts = isoDate.split("-");
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+
+function cleanDisplayText(value, fallback = "-") {
+  const cleaned = String(value ?? "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/\bundefined\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || fallback;
+}
+
+function parseExpiryDate(value) {
+  const raw = cleanDisplayText(value, "");
+  if (!raw || raw === "-") return null;
+  let m = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  m = raw.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
+  if (m) {
+    let year = Number(m[3]);
+    if (year < 100) year += 2000;
+    return new Date(year, Number(m[2]) - 1, Number(m[1]));
+  }
+  m = raw.match(/^(\d{1,2})[\/.\-](\d{4})$/);
+  if (m) return new Date(Number(m[2]), Number(m[1]), 0);
+  return null;
+}
+
+function expiryStatus(exp, lot) {
+  const cleanLot = cleanDisplayText(lot, "");
+  if (!cleanLot || cleanLot.toUpperCase() === "DA SCANSIONARE") {
+    return { level: "warning", label: "⚠️ Lotto da scansionare", days: null };
+  }
+  const date = parseExpiryDate(exp);
+  if (!date || isNaN(date)) {
+    return { level: "warning", label: "⚠️ Senza scadenza", days: null };
+  }
+  const today = new Date();
+  today.setHours(0,0,0,0);
+  date.setHours(0,0,0,0);
+  const days = Math.round((date - today) / 86400000);
+  if (days < 0) return { level: "expired", label: `🔴 SCADUTO il ${String(date.getDate()).padStart(2,"0")}/${String(date.getMonth()+1).padStart(2,"0")}/${date.getFullYear()}`, days };
+  if (days <= 7) return { level: "warning", label: days === 0 ? "🟡 Scade oggi" : `🟡 Scade tra ${days} giorni`, days };
+  return { level: "ok", label: "🟢 Scadenza ok", days };
+}
+
+function isSuspiciousMaterialName(name) {
+  const clean = cleanDisplayText(name, "");
+  if (clean.length < 3) return true;
+  const letters = (clean.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
+  if (letters < 3) return true;
+  if (/^[:;,.°=\[\](){}<>|\\\/+\-*#@!?\d\s]+$/.test(clean)) return true;
+  return false;
+}
+
+function showToast(message, undoLabel = "", undoFn = null) {
+  const toast = document.getElementById("appToast");
+  if (!toast) { alert(message); return; }
+  clearTimeout(toastTimer);
+  toast.innerHTML = `<span>${escapeHtml(message)}</span>` + (undoLabel ? `<button type="button" id="toastUndoBtn">${escapeHtml(undoLabel)}</button>` : "");
+  toast.classList.remove("hidden");
+  if (undoLabel && undoFn) {
+    document.getElementById("toastUndoBtn").onclick = async () => {
+      toast.classList.add("hidden");
+      await undoFn();
+    };
+  }
+  toastTimer = setTimeout(() => toast.classList.add("hidden"), undoLabel ? 9000 : 4500);
+}
+
+function goToOperator() {
+  switchTab("tab-prod");
+  setTimeout(() => document.getElementById("operatorCard")?.scrollIntoView({ behavior:"smooth", block:"start" }), 50);
+}
+
+function getRecentRecipeIds() {
+  try { return JSON.parse(localStorage.getItem("df_recent_recipes") || "[]"); } catch(e) { return []; }
+}
+
+function rememberRecentRecipe(recId) {
+  if (!recId) return;
+  const recent = [recId, ...getRecentRecipeIds().filter(id => id !== recId)].slice(0,5);
+  localStorage.setItem("df_recent_recipes", JSON.stringify(recent));
+  renderDashboard();
+}
+
+function selectRecipeById(recId) {
+  const sel = document.getElementById("recipeSelect");
+  const search = document.getElementById("recipeSearchInput");
+  if (search) search.value = "";
+  renderRecipeSelect();
+  sel.value = recId;
+  loadRecipeIngredients();
+  sel.scrollIntoView({ behavior:"smooth", block:"center" });
+}
+
+function countWarehouseAlerts() {
+  let expired = 0, warning = 0, suspicious = 0;
+  (state.materials || []).forEach(mat => {
+    if (isSuspiciousMaterialName(mat.name)) suspicious++;
+    normalizeMaterialStructure(mat);
+    if (!mat.lots.length) warning++;
+    mat.lots.forEach(l => {
+      const st = expiryStatus(l.exp, l.lot);
+      if (st.level === "expired") expired++;
+      else if (st.level === "warning") warning++;
+    });
+  });
+  return { expired, warning, suspicious };
+}
+
+function renderDashboard() {
+  const hello = document.getElementById("dashboardHello");
+  if (!hello) return;
+  const today = getLocalTodayISO();
+  const todayCount = (state.batches || []).filter(b => b.prodDate === today).length;
+  hello.textContent = `Ciao, ${state.operator || "operatore"}`;
+  document.getElementById("dashboardSub").textContent = `${todayCount} produzioni registrate oggi • ${state.recipes?.length || 0} ricette • ${state.materials?.length || 0} materie prime`;
+  const alerts = countWarehouseAlerts();
+  const box = document.getElementById("dashboardAlerts");
+  const parts = [];
+  if (alerts.expired) parts.push(`<button class="dashboard-alert expired" onclick="switchTab('tab-lotti')">🔴 ${alerts.expired} lotti scaduti in magazzino — tocca per controllare</button>`);
+  if (alerts.warning) parts.push(`<button class="dashboard-alert warning" onclick="switchTab('tab-lotti')">🟡 ${alerts.warning} lotti senza scadenza o da scansionare</button>`);
+  if (alerts.suspicious) parts.push(`<button class="dashboard-alert warning" onclick="switchTab('tab-lotti')">🧹 ${alerts.suspicious} voci da correggere perché il nome non è chiaro</button>`);
+  if (!parts.length) parts.push(`<div class="dashboard-alert ok">🟢 Nessun avviso importante in magazzino</div>`);
+  box.innerHTML = parts.join("");
+  const recent = getRecentRecipeIds().map(id => state.recipes.find(r => r.id === id)).filter(Boolean).slice(0,5);
+  const recentBox = document.getElementById("recentRecipesBox");
+  recentBox.innerHTML = recent.length ? `<div class="recent-title">Ultime ricette usate</div><div class="recent-recipes">${recent.map(r => `<button class="btn recent-recipe-btn" onclick="selectRecipeById('${r.id}')">${escapeHtml(cleanDisplayText(r.name))}</button>`).join("")}</div>` : "";
+}
+
+function renderProductionSummary() {
+  const box = document.getElementById("productionSummary");
+  if (!box) return;
+  const recId = document.getElementById("recipeSelect")?.value;
+  const rec = state.recipes.find(r => r.id === recId);
+  const prodDate = document.getElementById("prodDate")?.value || getLocalTodayISO();
+  const finalLot = document.getElementById("finalLotInput")?.value || "-";
+  const expired = currentRecipeRows.filter(r => expiryStatus(r.exp, r.lot).level === "expired");
+  const warnings = currentRecipeRows.filter(r => expiryStatus(r.exp, r.lot).level === "warning");
+  box.innerHTML = `
+    <div><strong>Prodotto:</strong> ${escapeHtml(cleanDisplayText(rec?.name, "Nessuna ricetta selezionata"))}</div>
+    <div><strong>Operatore:</strong> ${escapeHtml(state.operator || "-")} • <strong>Data:</strong> ${formatDateIT(prodDate)}</div>
+    <div><strong>Lotto finale:</strong> <span class="summary-lot">${escapeHtml(finalLot)}</span></div>
+    <div><strong>Ingredienti:</strong> ${currentRecipeRows.length}${expired.length ? ` • <span style="color:#b91c1c;font-weight:900;">${expired.length} scaduti</span>` : ""}${warnings.length ? ` • <span style="color:#92400e;font-weight:900;">${warnings.length} da controllare</span>` : ""}</div>`;
+}
+
+function tryNextLogoFallback(imgEl) {
+  const idx = parseInt(imgEl.dataset.logoIdx || "0", 10) + 1;
+  if (idx < LOGO_CANDIDATES.length) {
+    imgEl.dataset.logoIdx = String(idx);
+    imgEl.src = LOGO_CANDIDATES[idx];
+  } else {
+    imgEl.style.display = "none";
+  }
+}
+
+function initLogos() {
+  const img = document.getElementById("appHeaderLogo");
+  if (img) {
+    img.dataset.logoIdx = "0";
+    img.src = LOGO_CANDIDATES[0];
+  }
+}
+
+function injectQuickRecipeUI() {
+  const sel = document.getElementById("recipeSelect");
+  if (!sel || document.getElementById("quickRecipeToolbar")) return;
+  const bar = document.createElement("div");
+  bar.id = "quickRecipeToolbar";
+  bar.style.cssText = "display:flex; gap:6px; flex-wrap:wrap; margin-top:-4px; margin-bottom:10px;";
+  bar.innerHTML = `
+    <button type="button" class="btn btn-purple btn-sm" onclick="createRecipeOnTheFly()" style="flex:1; min-width:165px;">
+      ✨ Nuova Ricetta al Volo
+    </button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="clearCurrentRecipeRows()" style="flex:0 0 auto;">
+      🧹 Svuota Foglio
+    </button>
+  `;
+  sel.insertAdjacentElement("afterend", bar);
+}
+
+async function createRecipeOnTheFly() {
+  const name = prompt("Nome della nuova ricetta composta (es. Pasticcini Crema e Amarena, Crostata alla Frutta):");
+  if (name === null) return;
+  const cleanName = name.trim();
+  if (!cleanName) {
+    alert("Inserisci un nome valido per la ricetta.");
+    return;
+  }
+
+  let rec = state.recipes.find(r => r.name.toLowerCase() === cleanName.toLowerCase());
+  if (!rec) {
+    rec = {
+      id: "r_" + Date.now(),
+      name: cleanName,
+      materialIds: []
+    };
+    state.recipes.push(rec);
+    addAuditLog("Nuova Ricetta al Volo", `Creata "${cleanName}" direttamente in Produzione`);
+    await saveStateToCloud();
+  }
+
+  renderRecipeSelect();
+  document.getElementById("recipeSelect").value = rec.id;
+  currentRecipeRows = (rec.materialIds || []).map(id => buildRowFromMaterialId(id)).filter(Boolean);
+  renderProdIngredients();
+  alert(`✅ Ricetta "${cleanName}" selezionata!\n\nOra usa "+ Semilavorato Interno" (per richiamare Frolla, Crema, Pan di Spagna già prodotti) e "+ Ingrediente" per completarla, poi premi "Salva Composizione" per memorizzarla.`);
+}
+
+function clearCurrentRecipeRows() {
+  if (!currentRecipeRows.length) return;
+  if (!confirm("Svuotare gli ingredienti attualmente caricati in questo foglio di lavoro?")) return;
+  currentRecipeRows = [];
+  renderProdIngredients();
+}
+
+function normalizeMaterialStructure(mat) {
+  if (!Array.isArray(mat.lots)) {
+    mat.lots = [];
+    if (mat.lot && mat.lot !== "DA SCANSIONARE") {
+      mat.lots.push({
+        lotId: "lot_" + Math.random().toString(36).slice(2, 8),
+        lot: mat.lot,
+        brand: mat.brand || "-",
+        code: mat.code || "-",
+        exp: mat.exp || "-",
+        photo: mat.photo || "",
+        addedAt: new Date().toISOString()
+      });
+    }
+  } else {
+    mat.lots.forEach(l => {
+      if (!l.brand) l.brand = mat.brand || "-";
+      if (!l.code) l.code = mat.code || "-";
+    });
+  }
+  syncPrimaryMaterialFields(mat);
+  return mat;
+}
+
+function syncPrimaryMaterialFields(mat) {
+  if (mat.lots && mat.lots.length > 0) {
+    const latest = mat.lots[mat.lots.length - 1];
+    mat.lot = latest.lot;
+    mat.brand = latest.brand || mat.brand || "-";
+    mat.code = latest.code || mat.code || "-";
+    mat.exp = latest.exp || "-";
+    if (latest.photo) mat.photo = latest.photo;
+  } else {
+    mat.lot = "DA SCANSIONARE";
+    mat.exp = "-";
+  }
+}
+
+function addAuditLog(action, details) {
+  if (!Array.isArray(state.auditLogs)) state.auditLogs = [];
+  state.auditLogs.unshift({
+    id: "log_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+    timestamp: new Date().toISOString(),
+    operator: state.operator || "Cristian",
+    action,
+    details
+  });
+  if (state.auditLogs.length > 350) state.auditLogs.length = 350;
+}
+
+function setCloudBadge(mode, text) {
+  const el = document.getElementById("cloudSyncBadge");
+  if (!el) return;
+  el.className = "sync-pill " + (mode || "");
+  el.textContent = text;
+}
+
+function showLastCloudError() {
+  if (lastCloudError) {
+    alert("Dettaglio sincronizzazione Cloud:\n" + lastCloudError);
+  } else {
+    alert(`✅ Sincronizzazione Cloud attiva (Riga: ${activeCloudRowId})! Tutti gli operatori vedono gli stessi dati in tempo reale.`);
+  }
+}
+
+function ensureBaselineCatalog() {
+  const existingMatIds = new Set((state.materials || []).map(m => m.id));
+  DEFAULT_MATERIALS.forEach(defMat => {
+    if (!existingMatIds.has(defMat.id)) {
+      state.materials.push(normalizeMaterialStructure(JSON.parse(JSON.stringify(defMat))));
+    }
+  });
+  state.materials.forEach(m => normalizeMaterialStructure(m));
+
+  const existingRecIds = new Set((state.recipes || []).map(r => r.id));
+  DEFAULT_RECIPES.forEach(defRec => {
+    if (!existingRecIds.has(defRec.id)) {
+      state.recipes.push(JSON.parse(JSON.stringify(defRec)));
+    }
+  });
+
+  if (!Array.isArray(state.batches)) state.batches = [];
+  if (!Array.isArray(state.auditLogs)) state.auditLogs = [];
+  if (!Array.isArray(state.archivedLots)) state.archivedLots = [];
+  if (!state.barcodeMap || typeof state.barcodeMap !== "object") state.barcodeMap = {};
+  if (!state.lastLotSeqByDate || typeof state.lastLotSeqByDate !== "object") state.lastLotSeqByDate = {};
+}
+
+async function loadStateFromCloud() {
+  setCloudBadge("syncing", "☁️ Sincronizzo...");
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/haccp_sync?select=id,data,updated_at&order=updated_at.desc&limit=5`,
+      {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          "apikey": SUPABASE_ANON_KEY,
+          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+          "Cache-Control": "no-cache",
+          "Pragma": "no-cache"
+        }
+      }
+    );
+    if (!res.ok) {
+      const errTxt = await res.text();
+      throw new Error(`HTTP ${res.status}: ${errTxt}`);
+    }
+    const rows = await res.json();
+    const validRow = (rows || []).find(r => r && r.data && Object.keys(r.data).length > 0);
+    if (validRow) {
+      activeCloudRowId = validRow.id || "main";
+      const cloudData = validRow.data;
+      const savedOp = localStorage.getItem("df_local_operator") || cloudData.operator || "Cristian";
+      state = {
+        operator: savedOp,
+        operators: cloudData.operators || [...DEFAULT_OPERATORS],
+        materials: cloudData.materials || [],
+        recipes: cloudData.recipes || [],
+        batches: cloudData.history || cloudData.batches || [],
+        auditLogs: cloudData.auditLog || cloudData.auditLogs || [],
+        archivedLots: cloudData.archivedLots || [],
+        barcodeMap: cloudData.barcodeMap || {},
+        lastLotSeqByDate: cloudData.lastLotSeqByDate || {},
+        updatedAt: validRow.updated_at || new Date().toISOString()
+      };
+      ensureBaselineCatalog();
+      localStorage.setItem("df_haccp_cache_v1", JSON.stringify(state));
+      lastCloudError = "";
+      setCloudBadge("", "☁️ Cloud Attivo");
+    } else {
+      activeCloudRowId = typeof CLOUD_ROW_ID !== "undefined" ? CLOUD_ROW_ID : "main";
+      ensureBaselineCatalog();
+      await saveStateToCloud(true);
+    }
+  } catch (err) {
+    lastCloudError = err.message || String(err);
+    const cached = localStorage.getItem("df_haccp_cache_v1");
+    if (cached) {
+      try { state = JSON.parse(cached); } catch (e) {}
+    }
+    ensureBaselineCatalog();
+    setCloudBadge("offline", "⚠️ Offline (Locale)");
+  }
+}
+
+async function saveStateToCloud(isInitial = false) {
+  state.updatedAt = new Date().toISOString();
+  localStorage.setItem("df_haccp_cache_v1", JSON.stringify(state));
+  setCloudBadge("syncing", "☁️ Salvataggio...");
+  try {
+    const payloadData = {
+      ...state,
+      history: state.batches,
+      auditLog: state.auditLogs
+    };
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/haccp_sync`, {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+      },
+      body: JSON.stringify({
+        id: activeCloudRowId,
+        data: payloadData,
+        updated_at: state.updatedAt
+      })
+    });
+    if (!res.ok) {
+      const errTxt = await res.text();
+      throw new Error(`HTTP ${res.status}: ${errTxt}`);
+    }
+    lastCloudError = "";
+    setCloudBadge("", isInitial ? "☁️ Cloud Attivo" : "☁️ Salvato nel Cloud");
+  } catch (err) {
+    lastCloudError = err.message || String(err);
+    setCloudBadge("offline", "⚠️ Errore Cloud (Tocca)");
+  }
+}
+
+async function forceRefreshApp() {
+  await loadStateFromCloud();
+  renderAll();
+  showToast("✅ Dati aggiornati dal Cloud!");
+}
+
+function switchTab(tabId, btnEl, updateHash = true) {
+  ["tab-prod", "tab-lotti", "tab-ricette", "tab-storico"].forEach(id => {
+    document.getElementById(id).classList.add("hidden");
+  });
+  document.getElementById(tabId).classList.remove("hidden");
+  const tabOrder = ["tab-prod", "tab-lotti", "tab-ricette", "tab-storico"];
+  document.querySelectorAll("nav button").forEach((b, idx) => {
+    b.classList.toggle("active", btnEl ? b === btnEl : tabOrder[idx] === tabId);
+  });
+  if (updateHash && location.hash !== "#" + tabId) history.pushState({ tabId }, "", "#" + tabId);
+  window.scrollTo({ top: 0, behavior: "auto" });
+
+  if (tabId === "tab-lotti") {
+    renderMaterialsTable();
+    renderArchivedLots();
+  }
+  if (tabId === "tab-ricette") {
+    renderRecipeCheckboxes();
+    renderRecipesList();
+  }
+  if (tabId === "tab-storico") {
+    initReportSelectors();
+    renderHistory();
+    renderAuditLogs();
+  }
+}
+
+function renderOperators() {
+  const grid = document.getElementById("operatorGrid");
+  grid.innerHTML = "";
+  state.operators.forEach(op => {
+    const btn = document.createElement("button");
+    btn.className = "op-btn" + (state.operator === op ? " active" : "");
+    btn.textContent = "👨‍🍳 " + op;
+    btn.onclick = () => {
+      state.operator = op;
+      localStorage.setItem("df_local_operator", op);
+      document.getElementById("currentOpBadge").textContent = "👨‍🍳 " + op;
+      renderOperators();
+      renderDashboard();
+      renderProductionSummary();
+    };
+    grid.appendChild(btn);
+  });
+  document.getElementById("currentOpBadge").textContent = "👨‍🍳 " + state.operator;
+}
+
+function renderRecipeSelect() {
+  const sel = document.getElementById("recipeSelect");
+  const prevVal = sel.value;
+  const q = (document.getElementById("recipeSearchInput")?.value || "").toLowerCase().trim();
+  sel.innerHTML = "";
+  const allSorted = [...state.recipes].sort((a, b) => cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it"));
+  const recentIds = getRecentRecipeIds();
+  const sorted = allSorted
+    .filter(r => !q || cleanDisplayText(r.name).toLowerCase().includes(q))
+    .sort((a,b) => {
+      const ai = recentIds.indexOf(a.id), bi = recentIds.indexOf(b.id);
+      if (!q && ai !== -1 && bi !== -1) return ai - bi;
+      if (!q && ai !== -1) return -1;
+      if (!q && bi !== -1) return 1;
+      return cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it");
+    });
+  if (!sorted.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Nessuna ricetta trovata";
+    sel.appendChild(opt);
+  }
+  sorted.forEach(r => {
+    const opt = document.createElement("option");
+    opt.value = r.id;
+    opt.textContent = (recentIds.includes(r.id) ? "⭐ " : "") + cleanDisplayText(r.name);
+    sel.appendChild(opt);
+  });
+  if (prevVal && sorted.some(r => r.id === prevVal)) sel.value = prevVal;
+  document.getElementById("topRecipeCount").textContent = q ? `${sorted.length} di ${allSorted.length}` : allSorted.length;
+}
+
+function startNewProductionForm() {
+  document.getElementById("prodDate").value = getLocalTodayISO();
+  document.getElementById("prodQty").value = "";
+  document.getElementById("prodExp").value = "";
+  updateAutoLot();
+  loadRecipeIngredients();
+}
+
+function getNextSeqForDate(dateStr) {
+  let maxSeq = state.lastLotSeqByDate[dateStr] || 0;
+  const [y, m, d] = dateStr.split("-");
+  const prefix = `${d}${m}${y.slice(2)}-`;
+  (state.batches || []).forEach(b => {
+    if (b.finalLot && b.finalLot.startsWith(prefix)) {
+      const n = parseInt(b.finalLot.slice(prefix.length), 10);
+      if (!isNaN(n) && n > maxSeq) maxSeq = n;
+    }
+  });
+  return maxSeq + 1;
+}
+
+function updateAutoLot() {
+  const dateStr = document.getElementById("prodDate").value || getLocalTodayISO();
+  const [y, m, d] = dateStr.split("-");
+  const base = `${d}${m}${y.slice(2)}`;
+  const seq = getNextSeqForDate(dateStr);
+  document.getElementById("finalLotInput").value = `${base}-${String(seq).padStart(2, "0")}`;
+  renderProductionSummary();
+}
+
+function generateUniqueLot() {
+  const dateStr = document.getElementById("prodDate").value || getLocalTodayISO();
+  const [y, m, d] = dateStr.split("-");
+  const base = `${d}${m}${y.slice(2)}`;
+  const currentVal = document.getElementById("finalLotInput").value.trim();
+  let nextSeq = getNextSeqForDate(dateStr);
+  const match = currentVal.match(/-(\d+)$/);
+  if (match) nextSeq = Math.max(nextSeq, parseInt(match[1], 10) + 1);
+  document.getElementById("finalLotInput").value = `${base}-${String(nextSeq).padStart(2, "0")}`;
+  renderProductionSummary();
+}
+
+function buildRowFromMaterialId(id) {
+  if (id && id.startsWith("semi_rec:")) {
+    const semiRecId = id.slice(9);
+    const semiRec = state.recipes.find(r => r.id === semiRecId);
+    const matchingBatches = (state.batches || []).filter(b =>
+      b.recipeId === semiRecId || (semiRec && (b.recipeName || "").toLowerCase() === semiRec.name.toLowerCase())
+    );
+    const latestBatch = matchingBatches[0];
+    if (latestBatch) {
+      return {
+        isSemi: true,
+        semiRecId: semiRec ? semiRec.id : semiRecId,
+        semiBatchId: latestBatch.id,
+        matId: id,
+        name: latestBatch.recipeName,
+        brand: "Produzione Interna (" + (latestBatch.operator || "Lab") + ")",
+        code: "SEMILAVORATO",
+        lot: latestBatch.finalLot,
+        exp: latestBatch.expDate ? formatDateIT(latestBatch.expDate) : "-"
+      };
+    } else if (semiRec) {
+      return {
+        isSemi: true,
+        semiRecId: semiRec.id,
+        semiBatchId: "",
+        matId: id,
+        name: semiRec.name,
+        brand: "Semilavorato Interno (Nessun lotto registrato)",
+        code: "SEMILAVORATO",
+        lot: "DA SCANSIONARE",
+        exp: "-"
+      };
+    }
+  }
+
+  if (id && id.startsWith("semi:")) {
+    const batchId = id.slice(5);
+    const b = state.batches.find(x => x.id === batchId);
+    if (b) {
+      return {
+        isSemi: true,
+        semiRecId: b.recipeId || "",
+        semiBatchId: b.id,
+        matId: id,
+        name: b.recipeName,
+        brand: "Produzione Interna (" + (b.operator || "Lab") + ")",
+        code: "SEMILAVORATO",
+        lot: b.finalLot,
+        exp: b.expDate ? formatDateIT(b.expDate) : "-"
+      };
+    }
+  }
+
+  const mat = state.materials.find(m => m.id === id);
+  if (!mat) return null;
+  normalizeMaterialStructure(mat);
+  const sortedLots = [...(mat.lots || [])].sort((a,b) => {
+    const da = parseExpiryDate(a.exp), db = parseExpiryDate(b.exp);
+    if (da && db) return da - db;
+    if (da) return -1;
+    if (db) return 1;
+    return 0;
+  });
+  const latestLotObj = sortedLots.length > 0 ? sortedLots[0] : null;
+  return {
+    isSemi: false,
+    matId: mat.id,
+    name: mat.name,
+    brand: latestLotObj ? (latestLotObj.brand || mat.brand || "-") : (mat.brand || "-"),
+    code: latestLotObj ? (latestLotObj.code || mat.code || "-") : (mat.code || "-"),
+    lot: latestLotObj ? latestLotObj.lot : (mat.lot || "DA SCANSIONARE"),
+    exp: latestLotObj ? (latestLotObj.exp || "-") : (mat.exp || "-"),
+    selectedLotId: latestLotObj ? latestLotObj.lotId : ""
+  };
+}
+
+function loadRecipeIngredients() {
+  const recId = document.getElementById("recipeSelect").value;
+  const rec = state.recipes.find(r => r.id === recId);
+  if (!rec) {
+    currentRecipeRows = [];
+    renderProdIngredients();
+    return;
+  }
+  currentRecipeRows = (rec.materialIds || [])
+    .map(id => buildRowFromMaterialId(id))
+    .filter(Boolean);
+  renderProdIngredients();
+}
+
+function renderProdIngredients() {
+  const container = document.getElementById("prodIngredientsList");
+  if (!currentRecipeRows.length) {
+    renderProductionSummary();
+    container.innerHTML = `<p style="color:var(--muted); font-size:14px;">Foglio vuoto. Tocca <strong>+ Semilavorato Interno</strong> (per Crema, Frolla, Pan di Spagna già prodotti) oppure <strong>+ Ingrediente</strong> per aggiungere materie prime.</p>`;
+    return;
+  }
+  container.innerHTML = currentRecipeRows.map((row, idx) => {
+    const isMissing = !row.lot || row.lot === "DA SCANSIONARE";
+    const status = expiryStatus(row.exp, row.lot);
+    const mat = !row.isSemi ? state.materials.find(m => m.id === row.matId) : null;
+    const activeLots = mat && Array.isArray(mat.lots) ? mat.lots : [];
+
+    let multiLotHtml = "";
+    if (!row.isSemi && activeLots.length > 1) {
+      const options = activeLots.map(l => {
+        const sel = l.lot === row.lot && (l.brand || "-") === (row.brand || "-") ? "selected" : "";
+        return `<option value="${escapeHtml(l.lotId)}" ${sel}>${expiryStatus(l.exp, l.lot).label} • Lotto: ${escapeHtml(l.lot)} — ${escapeHtml(l.brand || mat.brand || "-")} (Scad. ${escapeHtml(l.exp || "-")})</option>`;
+      }).join("");
+      multiLotHtml = `
+        <div style="margin-top:6px;">
+          <label style="font-size:11px; color:#15803d; margin-bottom:2px;">📦 Scegli quale lotto / marca usare oggi (${activeLots.length} attivi):</label>
+          <select style="margin-bottom:4px; padding:7px 8px; font-size:12px; border-color:#15803d; background:#f0fdf4; font-weight:700;" onchange="selectActiveLotForRow(${idx}, this.value)">
+            ${options}
+          </select>
+        </div>
+      `;
+    }
+
+    let semiMultiBatchHtml = "";
+    if (row.isSemi) {
+      const matchingSemiBatches = (state.batches || []).filter(b =>
+        (row.semiRecId && b.recipeId === row.semiRecId) ||
+        (b.recipeName || "").toLowerCase() === (row.name || "").toLowerCase()
+      );
+      if (matchingSemiBatches.length > 1) {
+        const semiOpts = matchingSemiBatches.slice(0, 20).map(b => {
+          const sel = b.finalLot === row.lot ? "selected" : "";
+          return `<option value="${escapeHtml(b.id)}" ${sel}>Lotto Interno: ${escapeHtml(b.finalLot)} — Prod. ${formatDateIT(b.prodDate)} (${escapeHtml(b.operator || "Lab")})</option>`;
+        }).join("");
+        semiMultiBatchHtml = `
+          <div style="margin-top:6px;">
+            <label style="font-size:11px; color:#5b21b6; margin-bottom:2px;">🍰 Scegli quale lotto di semilavorato usare (${matchingSemiBatches.length} prodotti):</label>
+            <select style="margin-bottom:4px; padding:7px 8px; font-size:12px; border-color:#6d28d9; background:#f5f3ff; font-weight:700; color:#4c1d95;" onchange="selectSemiBatchForRow(${idx}, this.value)">
+              ${semiOpts}
+            </select>
+          </div>
+        `;
+      }
+    }
+
+    return `
+      <div class="ing-item ${row.isSemi ? "semi-item" : ""} status-${status.level}">
+        <div class="ing-header">
+          <div>
+            <span class="ing-name">${escapeHtml(cleanDisplayText(row.name))}</span>
+            ${row.isSemi ? `<span class="semi-badge">SEMILAVORATO INTERNO</span>` : ""}
+            ${activeLots.length > 1 ? `<span class="multi-lot-badge">${activeLots.length} Lotti / Marche</span>` : ""}
+          </div>
+          <button class="btn btn-danger btn-sm" onclick="removeProdRow(${idx})" title="Rimuovi dalla scheda">✕ Rimuovi</button>
+        </div>
+        <div class="ing-meta">
+          Marca/Fornitore: <strong>${escapeHtml(cleanDisplayText(row.brand))}</strong> • Cod: <span style="font-family:monospace;">${escapeHtml(cleanDisplayText(row.code))}</span> • Scad: <strong>${escapeHtml(cleanDisplayText(row.exp))}</strong>
+        </div>
+        <div><span class="status-badge ${status.level}">${status.label}</span></div>
+        ${status.level === "expired" ? `<div class="row-alert expired">🔴 Attenzione: questo lotto risulta scaduto. Cambia lotto oppure, se registri lo stesso, l'app ti chiederà una conferma esplicita.</div>` : ""}
+        ${status.level === "warning" ? `<div class="row-alert warning">🟡 Da controllare: lotto o scadenza non completi.</div>` : ""}
+        ${multiLotHtml}
+        ${semiMultiBatchHtml}
+        <div style="margin-top:6px;">
+          <span class="lot-pill ${isMissing ? "lot-missing" : ""}">Lotto: ${escapeHtml(row.lot || "DA SCANSIONARE")}</span>
+        </div>
+        <div class="scan-bar">
+          ${!row.isSemi ? `<button class="btn btn-primary btn-sm" onclick="openScanner('row', ${idx})">📷 Scansiona Barcode</button>` : ""}
+          <button class="btn btn-outline btn-sm" onclick="editRowLotManual(${idx})">✏️ Modifica Lotto</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+  renderProductionSummary();
+}
+
+function selectSemiBatchForRow(idx, batchId) {
+  const row = currentRecipeRows[idx];
+  if (!row) return;
+  const b = state.batches.find(x => x.id === batchId);
+  if (b) {
+    row.semiBatchId = b.id;
+    row.semiRecId = b.recipeId || row.semiRecId;
+    row.lot = b.finalLot;
+    row.brand = "Produzione Interna (" + (b.operator || "Lab") + ")";
+    row.exp = b.expDate ? formatDateIT(b.expDate) : "-";
+    renderProdIngredients();
+  }
+}
+
+function selectActiveLotForRow(idx, lotId) {
+  const row = currentRecipeRows[idx];
+  if (!row) return;
+  const mat = state.materials.find(m => m.id === row.matId);
+  if (!mat || !Array.isArray(mat.lots)) return;
+  const chosen = mat.lots.find(l => l.lotId === lotId);
+  if (chosen) {
+    row.lot = chosen.lot;
+    row.brand = chosen.brand || mat.brand || "-";
+    row.code = chosen.code || mat.code || "-";
+    row.exp = chosen.exp || "-";
+    row.selectedLotId = chosen.lotId;
+    renderProdIngredients();
+  }
+}
+
+function removeProdRow(idx) {
+  const row = currentRecipeRows[idx];
+  if (!row) return;
+  if (!confirm(`Rimuovere "${cleanDisplayText(row.name)}" da questa scheda?`)) return;
+  currentRecipeRows.splice(idx, 1);
+  renderProdIngredients();
+  showToast("Ingrediente rimosso dalla scheda.");
+}
+
+async function editRowLotManual(idx) {
+  const row = currentRecipeRows[idx];
+  if (!row) return;
+  const newLot = prompt(`Inserisci il lotto effettivo per "${row.name}":`, row.lot === "DA SCANSIONARE" ? "" : row.lot);
+  if (newLot === null) return;
+  const cleanLot = newLot.trim();
+  if (!cleanLot) return;
+  const newExp = prompt(`Scadenza / TMC per "${row.name}" (opzionale):`, row.exp === "-" ? "" : row.exp);
+  row.lot = cleanLot;
+  if (newExp !== null && newExp.trim()) row.exp = newExp.trim();
+
+  if (!row.isSemi && row.matId) {
+    const mat = state.materials.find(m => m.id === row.matId);
+    if (mat) {
+      normalizeMaterialStructure(mat);
+      const existing = mat.lots.find(l => l.lot.toLowerCase() === cleanLot.toLowerCase() && (l.brand || "-") === (row.brand || "-"));
+      if (existing) {
+        if (row.exp && row.exp !== "-") existing.exp = row.exp;
+      } else {
+        mat.lots.push({
+          lotId: "lot_" + Date.now(),
+          lot: cleanLot,
+          brand: row.brand || mat.brand || "-",
+          code: row.code || mat.code || "-",
+          exp: row.exp || "-",
+          photo: "",
+          addedAt: new Date().toISOString()
+        });
+      }
+      syncPrimaryMaterialFields(mat);
+      addAuditLog("Aggiornamento Lotto", `${mat.name}: lotto ${cleanLot}`);
+      await saveStateToCloud();
+    }
+  }
+  renderProdIngredients();
+}
+
+async function saveCurrentRecipeChanges() {
+  const recId = document.getElementById("recipeSelect").value;
+  const rec = state.recipes.find(r => r.id === recId);
+  if (!rec) return;
+  rec.materialIds = currentRecipeRows.map(r => {
+    if (r.isSemi) {
+      if (r.semiRecId) return `semi_rec:${r.semiRecId}`;
+      const matchedRec = state.recipes.find(x => x.name.toLowerCase() === (r.name || "").toLowerCase());
+      if (matchedRec) return `semi_rec:${matchedRec.id}`;
+      return `semi:${r.semiBatchId}`;
+    }
+    return r.matId;
+  });
+  addAuditLog("Modifica Ricetta", `Aggiornata composizione di "${rec.name}"`);
+  await saveStateToCloud();
+  alert(`✅ Ricetta "${rec.name}" salvata nel Cloud! La prossima volta richiamerà automaticamente i lotti più recenti dei semilavorati e ingredienti collegati.`);
+}
+
+function openAddIngModal() {
+  document.getElementById("filterQuickAddMat").value = "";
+  filterQuickAddSelect();
+  document.getElementById("quickNewMatName").value = "";
+  document.getElementById("quickNewMatBrand").value = "";
+  document.getElementById("quickNewMatLot").value = "";
+  document.getElementById("addIngModal").classList.remove("hidden");
+}
+
+function closeAddIngModal() {
+  document.getElementById("addIngModal").classList.add("hidden");
+}
+
+function filterQuickAddSelect() {
+  const q = (document.getElementById("filterQuickAddMat").value || "").toLowerCase().trim();
+  const sel = document.getElementById("quickAddMatSelect");
+  sel.innerHTML = "";
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Scegli materia prima...";
+  placeholder.selected = true;
+  sel.appendChild(placeholder);
+  const sorted = [...state.materials]
+    .filter(m => !isSuspiciousMaterialName(m.name))
+    .filter(m => !q || cleanDisplayText(m.name).toLowerCase().includes(q) || cleanDisplayText(m.brand,"").toLowerCase().includes(q))
+    .sort((a, b) => cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it"));
+  sorted.forEach(m => {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    const st = expiryStatus(m.exp, m.lot);
+    opt.textContent = `${st.label} • ${cleanDisplayText(m.name)} (${cleanDisplayText(m.brand)}) — Lotto: ${cleanDisplayText(m.lot)}`;
+    sel.appendChild(opt);
+  });
+}
+
+function confirmAddExistingIng() {
+  const matId = document.getElementById("quickAddMatSelect").value;
+  if (!matId) { alert("Scegli prima una materia prima dall'elenco."); return; }
+  const row = buildRowFromMaterialId(matId);
+  if (row) {
+    currentRecipeRows.push(row);
+    renderProdIngredients();
+  }
+  closeAddIngModal();
+}
+
+async function confirmAddNewIng() {
+  const name = document.getElementById("quickNewMatName").value.trim();
+  if (!name) {
+    alert("Inserisci il nome del nuovo ingrediente.");
+    return;
+  }
+  const brand = document.getElementById("quickNewMatBrand").value.trim() || "-";
+  const lot = document.getElementById("quickNewMatLot").value.trim() || "DA SCANSIONARE";
+  const newMat = normalizeMaterialStructure({
+    id: "m_custom_" + Date.now(),
+    name,
+    brand,
+    code: "-",
+    lot,
+    exp: "-",
+    photo: ""
+  });
+  state.materials.push(newMat);
+  currentRecipeRows.push(buildRowFromMaterialId(newMat.id));
+  addAuditLog("Nuova Materia Prima", `${name} (Lotto: ${lot})`);
+  await saveStateToCloud();
+  renderProdIngredients();
+  closeAddIngModal();
+}
+
+function openSemiModal() {
+  document.getElementById("searchSemiInput").value = "";
+  document.getElementById("manualSemiName").value = "";
+  document.getElementById("manualSemiLot").value = "";
+  renderSemiList();
+  document.getElementById("semiModal").classList.remove("hidden");
+}
+
+function closeSemiModal() {
+  document.getElementById("semiModal").classList.add("hidden");
+}
+
+function renderSemiList() {
+  const q = (document.getElementById("searchSemiInput").value || "").toLowerCase().trim();
+  const container = document.getElementById("semiListContainer");
+  const filtered = (state.batches || []).filter(b =>
+    !q || (b.recipeName || "").toLowerCase().includes(q) || (b.finalLot || "").toLowerCase().includes(q) || (b.prodDate || "").includes(q)
+  );
+  if (!filtered.length) {
+    container.innerHTML = `<p style="font-size:12px; color:var(--muted);">Nessun semilavorato registrato nello storico. Inseriscilo manualmente qui sotto.</p>`;
+    return;
+  }
+  container.innerHTML = filtered.slice(0, 100).map(b => `
+    <div style="border:1px solid #ddd6fe; background:#f5f3ff; border-radius:8px; padding:8px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div>
+        <div style="font-weight:700; font-size:13px; color:#5b21b6;">${escapeHtml(b.recipeName)}</div>
+        <div style="font-size:11px; color:var(--muted);">Lotto: <strong style="font-family:monospace; color:#0369a1;">${escapeHtml(b.finalLot)}</strong> • Prod. ${formatDateIT(b.prodDate)} • Op: ${escapeHtml(b.operator || "Lab")}</div>
+      </div>
+      <button class="btn btn-purple btn-sm" onclick="selectSemiBatch('${b.id}')">+ Usa</button>
+    </div>
+  `).join("");
+}
+
+function selectSemiBatch(batchId) {
+  const row = buildRowFromMaterialId("semi:" + batchId);
+  if (row) {
+    currentRecipeRows.push(row);
+    renderProdIngredients();
+  }
+  closeSemiModal();
+}
+
+function confirmManualSemi() {
+  const name = document.getElementById("manualSemiName").value.trim();
+  const lot = document.getElementById("manualSemiLot").value.trim();
+  if (!name || !lot) {
+    alert("Inserisci sia il nome del semilavorato sia il suo lotto.");
+    return;
+  }
+  currentRecipeRows.push({
+    isSemi: true,
+    semiRecId: "",
+    semiBatchId: "manual_" + Date.now(),
+    matId: "semi_manual_" + Date.now(),
+    name,
+    brand: "Semilavorato Interno",
+    code: "SEMILAVORATO",
+    lot,
+    exp: "-"
+  });
+  renderProdIngredients();
+  closeSemiModal();
+}
+
+function quickPhotoAndCatalog() {
+  document.getElementById("matPhoto").click();
+}
+
+function previewPhoto(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      const maxW = 700;
+      const scale = Math.min(1, maxW / img.width);
+      canvas.width = img.width * scale;
+      canvas.height = img.height * scale;
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      pendingPhotoDataUrl = canvas.toDataURL("image/jpeg", 0.72);
+      const prev = document.getElementById("matPhotoPreview");
+      prev.src = pendingPhotoDataUrl;
+      prev.style.display = "block";
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function saveMaterialLot() {
+  const name = document.getElementById("matName").value.trim();
+  const brand = document.getElementById("matBrand").value.trim() || "-";
+  const code = document.getElementById("matCode").value.trim() || "-";
+  const lot = document.getElementById("matLot").value.trim();
+  const expRaw = document.getElementById("matExp").value.trim();
+  const exp = expRaw ? formatDateIT(expRaw) : "-";
+
+  if (!name || !lot) {
+    alert("Inserisci almeno il Nome Prodotto e il Lotto.");
+    return;
+  }
+  if (isSuspiciousMaterialName(name)) {
+    alert("Il nome prodotto non è chiaro. Controllalo prima di salvare, così non finisce dati sporchi in magazzino.");
+    return;
+  }
+  if (expiryStatus(exp, lot).level === "expired" && !confirm(`Attenzione: la scadenza ${exp} è già passata. Vuoi salvare lo stesso questo lotto?`)) return;
+
+  let mat = state.materials.find(m => m.name.toLowerCase() === name.toLowerCase());
+  if (!mat) {
+    mat = normalizeMaterialStructure({
+      id: "m_" + Date.now(),
+      name,
+      brand,
+      code,
+      lot,
+      exp,
+      photo: pendingPhotoDataUrl || ""
+    });
+    state.materials.push(mat);
+  } else {
+    normalizeMaterialStructure(mat);
+    const dup = mat.lots.find(l => l.lot.toLowerCase() === lot.toLowerCase() && (l.brand || "-").toLowerCase() === brand.toLowerCase());
+    if (dup) {
+      dup.exp = exp !== "-" ? exp : dup.exp;
+      dup.code = code !== "-" ? code : dup.code;
+      if (pendingPhotoDataUrl) dup.photo = pendingPhotoDataUrl;
+    } else {
+      mat.lots.push({
+        lotId: "lot_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+        lot,
+        brand,
+        code,
+        exp,
+        photo: pendingPhotoDataUrl || "",
+        addedAt: new Date().toISOString()
+      });
+    }
+    syncPrimaryMaterialFields(mat);
+  }
+
+  if (code && code !== "-") {
+    state.barcodeMap[code] = mat.id;
+  }
+
+  addAuditLog("Carico Lotto Magazzino", `${name} (${brand}) — Lotto ${lot}`);
+  await saveStateToCloud();
+
+  document.getElementById("matName").value = "";
+  document.getElementById("matBrand").value = "";
+  document.getElementById("matCode").value = "";
+  document.getElementById("matLot").value = "";
+  document.getElementById("matExp").value = "";
+  document.getElementById("matPhoto").value = "";
+  document.getElementById("matPhotoPreview").style.display = "none";
+  pendingPhotoDataUrl = "";
+
+  renderMaterialsTable();
+  loadRecipeIngredients();
+  alert(`✅ Lotto "${lot}" (${brand}) salvato in magazzino!`);
+}
+
+function prefillAddLotToMaterial(matId) {
+  const mat = state.materials.find(m => m.id === matId);
+  if (!mat) return;
+  document.getElementById("matName").value = mat.name;
+  document.getElementById("matBrand").value = mat.brand && mat.brand !== "-" ? mat.brand : "";
+  document.getElementById("matCode").value = mat.code && mat.code !== "-" ? mat.code : "";
+  document.getElementById("matLot").value = "";
+  document.getElementById("matExp").value = "";
+  document.getElementById("materialFormCard").scrollIntoView({ behavior: "smooth" });
+  document.getElementById("matLot").focus();
+}
+
+async function archiveSingleLot(matId, lotId) {
+  const mat = state.materials.find(m => m.id === matId);
+  if (!mat || !Array.isArray(mat.lots)) return;
+  const idx = mat.lots.findIndex(l => l.lotId === lotId);
+  if (idx === -1) return;
+  const lotToArchive = mat.lots[idx];
+  if (!confirm(`Segnare come esaurito il lotto ${lotToArchive.lot} di "${cleanDisplayText(mat.name)}"?`)) return;
+  const [removed] = mat.lots.splice(idx, 1);
+  const archived = {
+    ...removed,
+    materialName: mat.name,
+    materialId: mat.id,
+    archivedAt: new Date().toISOString(),
+    archivedBy: state.operator
+  };
+  state.archivedLots.unshift(archived);
+  lastArchivedLotUndo = { matId: mat.id, removed, archived };
+  syncPrimaryMaterialFields(mat);
+  addAuditLog("Archiviazione Lotto Esaurito", `${mat.name} — Lotto ${removed.lot}`);
+  await saveStateToCloud();
+  renderMaterialsTable();
+  renderArchivedLots();
+  renderDashboard();
+  loadRecipeIngredients();
+  showToast(`Lotto ${removed.lot} segnato come esaurito.`, "Annulla", async () => {
+    if (!lastArchivedLotUndo) return;
+    const targetMat = state.materials.find(m => m.id === lastArchivedLotUndo.matId);
+    if (!targetMat) return;
+    targetMat.lots.push(lastArchivedLotUndo.removed);
+    state.archivedLots = state.archivedLots.filter(a => !(a.materialId === archived.materialId && a.lotId === archived.lotId && a.archivedAt === archived.archivedAt));
+    syncPrimaryMaterialFields(targetMat);
+    addAuditLog("Annullamento Esaurito", `${targetMat.name} — Lotto ${removed.lot} ripristinato`);
+    lastArchivedLotUndo = null;
+    await saveStateToCloud();
+    renderMaterialsTable();
+    renderArchivedLots();
+    renderDashboard();
+    loadRecipeIngredients();
+    showToast("Lotto ripristinato in magazzino.");
+  });
+}
+
+function renderMaterialsTable() {
+  const q = (document.getElementById("searchMatInput")?.value || "").toLowerCase().trim();
+  const list = document.getElementById("materialsList");
+  if (!list) return;
+  const sorted = [...state.materials]
+    .filter(m => {
+      if (!q) return true;
+      const inLots = (m.lots || []).some(l =>
+        cleanDisplayText(l.lot,"").toLowerCase().includes(q) ||
+        cleanDisplayText(l.brand,"").toLowerCase().includes(q) ||
+        cleanDisplayText(l.code,"").toLowerCase().includes(q)
+      );
+      return cleanDisplayText(m.name).toLowerCase().includes(q) || cleanDisplayText(m.brand,"").toLowerCase().includes(q) || inLots;
+    })
+    .sort((a, b) => {
+      const as = isSuspiciousMaterialName(a.name), bs = isSuspiciousMaterialName(b.name);
+      if (as !== bs) return as ? 1 : -1;
+      return cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it");
+    });
+
+  document.getElementById("matCountBadge").textContent = sorted.length;
+  const alerts = countWarehouseAlerts();
+  const alertsBox = document.getElementById("materialsAlerts");
+  if (alertsBox) {
+    alertsBox.innerHTML = (alerts.expired || alerts.warning || alerts.suspicious)
+      ? `<div class="row-alert ${alerts.expired ? "expired" : "warning"}">${alerts.expired ? `🔴 ${alerts.expired} lotti scaduti. ` : ""}${alerts.warning ? `🟡 ${alerts.warning} lotti senza scadenza o da scansionare. ` : ""}${alerts.suspicious ? `🧹 ${alerts.suspicious} voci con nome da correggere, messe in fondo all'elenco.` : ""}</div>`
+      : `<div class="row-alert" style="background:#dcfce7;color:#14532d;border:1px solid #86efac;">🟢 Nessun avviso importante in magazzino.</div>`;
+  }
+  if (!sorted.length) {
+    list.innerHTML = `<p style="color:var(--muted);">Nessun prodotto trovato.</p>`;
+    return;
+  }
+  list.innerHTML = sorted.map(m => {
+    normalizeMaterialStructure(m);
+    const suspicious = isSuspiciousMaterialName(m.name);
+    const lotsHtml = m.lots.length
+      ? [...m.lots].sort((a,b) => {
+          const da = parseExpiryDate(a.exp), db = parseExpiryDate(b.exp);
+          if (da && db) return da - db;
+          if (da) return -1;
+          if (db) return 1;
+          return 0;
+        }).map(l => {
+          const st = expiryStatus(l.exp, l.lot);
+          return `
+          <div class="material-lot status-${st.level}">
+            <div class="material-lot-line">
+              <span class="lot-pill">${escapeHtml(cleanDisplayText(l.lot))}</span>
+              <strong>${escapeHtml(cleanDisplayText(l.brand || m.brand))}</strong>
+              <span>Scad: <strong>${escapeHtml(cleanDisplayText(l.exp))}</strong></span>
+              <span class="status-badge ${st.level}">${st.label}</span>
+            </div>
+            <button class="btn btn-danger btn-sm" onclick="archiveSingleLot('${m.id}', '${l.lotId}')">🗑️ Segna esaurito</button>
+          </div>`;
+        }).join("")
+      : `<div class="material-lot status-warning"><span class="status-badge warning">⚠️ DA SCANSIONARE</span><div>Aggiungi lotto e scadenza appena possibile.</div></div>`;
+
+    return `
+      <article class="material-card ${suspicious ? "suspicious" : ""}">
+        <div class="material-name">${escapeHtml(cleanDisplayText(m.name, "Nome da correggere"))}</div>
+        <div class="material-meta">${suspicious ? "🧹 Nome da correggere • " : ""}Marca/Fornitore: <strong>${escapeHtml(cleanDisplayText(m.brand))}</strong> • Codice: <span style="font-family:monospace;">${escapeHtml(cleanDisplayText(m.code))}</span>${m.pack ? ` • ${escapeHtml(cleanDisplayText(m.pack))}` : ""}</div>
+        ${lotsHtml}
+        <div class="material-actions">
+          <button class="btn btn-outline" onclick="prefillAddLotToMaterial('${m.id}')">➕ Aggiungi lotto / marca</button>
+        </div>
+      </article>`;
+  }).join("");
+}
+
+function renderArchivedLots() {
+  const list = document.getElementById("archivedLotsList");
+  const archived = state.archivedLots || [];
+  document.getElementById("archivedLotsCount").textContent = `${archived.length} archiviati`;
+  if (!archived.length) {
+    list.innerHTML = `<p style="font-size:12px; color:var(--muted); margin:0;">Nessun lotto esaurito archiviato finora.</p>`;
+    return;
+  }
+  list.innerHTML = archived.slice(0, 60).map(a => `
+    <div style="font-size:11px; padding:5px 0; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; gap:8px;">
+      <span><strong>${escapeHtml(a.materialName)}</strong> (${escapeHtml(a.brand || "-")}) — <span class="lot-pill lot-archived">${escapeHtml(a.lot)}</span></span>
+      <span style="color:var(--muted);">Esaurito il ${formatDateIT((a.archivedAt || "").slice(0, 10))}</span>
+    </div>
+  `).join("");
+}
+
+function openDdtScanner() {
+  document.getElementById("ddtPhotoInput").click();
+}
+
+function closeDdtModal() {
+  document.getElementById("ddtModal").classList.add("hidden");
+}
+
+async function processDdtPhoto(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  document.getElementById("ddtModal").classList.remove("hidden");
+  document.getElementById("ddtProgressBox").classList.remove("hidden");
+  document.getElementById("ddtReviewSection").classList.add("hidden");
+
+  const reader = new FileReader();
+  reader.onload = async e => {
+    document.getElementById("ddtPreviewThumb").src = e.target.result;
+    try {
+      const worker = await Tesseract.createWorker("ita");
+      const ret = await worker.recognize(e.target.result);
+      await worker.terminate();
+      const text = ret.data.text || "";
+      document.getElementById("ddtRawOcrText").textContent = text;
+      parseDdtText(text);
+    } catch (err) {
+      document.getElementById("ddtRawOcrText").textContent = "Errore lettura OCR: " + err.message;
+      ddtParsedItems = [{ name: "", brand: "", code: "", lot: "", exp: "" }];
+      renderDdtReviewRows();
+    }
+    document.getElementById("ddtProgressBox").classList.add("hidden");
+    document.getElementById("ddtReviewSection").classList.remove("hidden");
+  };
+  reader.readAsDataURL(file);
+  input.value = "";
+}
+
+function parseDdtText(text) {
+  const allLines = text.split("\n").map(l => l.trim()).filter(Boolean);
+  let detectedSupplier = "";
+  const knownSuppliers = ["AGROVO", "SAIMA", "PASINI", "IRCA", "FABBRI", "CESARIN", "ELENKA", "PURATOS", "GIUSO", "CORMAN", "BOIRON", "CHIAROLLA", "MAZZONI"];
+  for (const line of allLines.slice(0, 12)) {
+    const up = line.toUpperCase();
+    const found = knownSuppliers.find(s => up.includes(s));
+    if (found) {
+      detectedSupplier = found;
+      break;
+    }
+  }
+  document.getElementById("ddtSupplierInput").value = detectedSupplier;
+
+  let startIdx = allLines.findIndex(l =>
+    /\b(DESCRIZIONE|ARTICOLO|COD\.\s*ART|Q\.?TA|QUANTIT[AÀ]|UM)\b/i.test(l)
+  );
+  if (startIdx === -1) startIdx = 0; else startIdx += 1;
+
+  let endIdx = allLines.findIndex((l, idx) =>
+    idx > startIdx && /\b(TOTALE|IMPONIBILE|IVA\s*\d|CAUSALE\s*TRASPORTO|ASPETTO\s*ESTERIORE|VETTORE|FIRMA\s*CONDUCENTE|SCADENZA\s*PAGAMENTO)\b/i.test(l)
+  );
+  if (endIdx === -1) endIdx = allLines.length;
+
+  const bodyLines = allLines.slice(startIdx, endIdx);
+  const noiseRegex = /\b(P\.?\s*IVA|PARTITA\s*IVA|CODICE\s*FISCALE|C\.F\.|IBAN|BANCA|TEL\.|FAX|EMAIL|PEC|VIA\s|PIAZZA\s|CAP\s*\d{5}|DESTINAZIONE|MITTENTE|PAGAMENTO|COLLI|PESO\s*LORDO)\b/i;
+
+  const extracted = [];
+  bodyLines.forEach(line => {
+    if (noiseRegex.test(line)) return;
+    if (/^[\d\s.,€\/\-]+$/.test(line)) return;
+
+    const lotMatch = line.match(/(?:LOTTO|LOT\.?|L\.|PARTITA)\s*[:\-]?\s*([A-Z0-9\-\/]{3,20})/i);
+    const expMatch = line.match(/(\d{2}[\/\-]\d{2}[\/\-]\d{2,4})/);
+    const codeMatch = line.match(/\b(YF[0-9A-Z\.]{4,}|80\d{11}|[A-Z]{2,5}\d{3,6}|\d{8,13})\b/i);
+
+    if (lotMatch || codeMatch) {
+      let cleanName = line
+        .replace(lotMatch ? lotMatch[0] : "", "")
+        .replace(expMatch ? expMatch[0] : "", "")
+        .replace(codeMatch ? codeMatch[0] : "", "")
+        .replace(/\b(KG|PZ|CT|LT|GR|NR|CF)\b/gi, "")
+        .replace(/\b\d+[.,]\d{2,3}\b/g, "")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+
+      if (cleanName.length >= 3) {
+        extracted.push({
+          name: cleanName.slice(0, 60),
+          brand: detectedSupplier,
+          code: codeMatch ? codeMatch[1] : "",
+          lot: lotMatch ? lotMatch[1] : "",
+          exp: expMatch ? expMatch[1] : ""
+        });
+      }
+    }
+  });
+
+  ddtParsedItems = extracted.length ? extracted : [{ name: "", brand: detectedSupplier, code: "", lot: "", exp: "" }];
+  renderDdtReviewRows();
+}
+
+function renderDdtReviewRows() {
+  document.getElementById("ddtItemsCount").textContent = ddtParsedItems.length;
+  const container = document.getElementById("ddtItemsContainer");
+  container.innerHTML = ddtParsedItems.map((item, idx) => `
+    <div class="ddt-row-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <strong style="font-size:12px; color:#0369a1;">Riga #${idx + 1}</strong>
+        <button class="btn btn-danger btn-sm" style="padding:2px 6px; font-size:10px;" onclick="removeDdtRow(${idx})">✕ Rimuovi</button>
+      </div>
+      <input type="text" placeholder="Nome Prodotto *" value="${escapeHtml(item.name)}" onchange="ddtParsedItems[${idx}].name=this.value" />
+      <div class="row-2">
+        <input type="text" placeholder="Marca / Fornitore" value="${escapeHtml(item.brand)}" onchange="ddtParsedItems[${idx}].brand=this.value" />
+        <input type="text" placeholder="Codice Articolo / EAN" value="${escapeHtml(item.code)}" style="font-family:monospace;" onchange="ddtParsedItems[${idx}].code=this.value" />
+      </div>
+      <div class="row-2">
+        <input type="text" placeholder="Lotto *" value="${escapeHtml(item.lot)}" style="font-family:monospace; font-weight:700; background:#f0fdf4;" onchange="ddtParsedItems[${idx}].lot=this.value" />
+        <input type="text" placeholder="Scadenza (es. 31/12/2027)" value="${escapeHtml(item.exp)}" onchange="ddtParsedItems[${idx}].exp=this.value" />
+      </div>
+    </div>
+  `).join("");
+}
+
+function addEmptyDdtRow() {
+  const sup = document.getElementById("ddtSupplierInput").value.trim();
+  ddtParsedItems.push({ name: "", brand: sup, code: "", lot: "", exp: "" });
+  renderDdtReviewRows();
+}
+
+function removeDdtRow(idx) {
+  ddtParsedItems.splice(idx, 1);
+  renderDdtReviewRows();
+}
+
+async function confirmImportDdtItems() {
+  const defaultSup = document.getElementById("ddtSupplierInput").value.trim() || "-";
+  let importedCount = 0;
+
+  ddtParsedItems.forEach(item => {
+    const name = (item.name || "").trim();
+    const lot = (item.lot || "").trim();
+    if (!name || !lot || isSuspiciousMaterialName(name)) return;
+    const brand = (item.brand || "").trim() || defaultSup;
+    const code = (item.code || "").trim() || "-";
+    const exp = (item.exp || "").trim() || "-";
+
+    let mat = state.materials.find(m => m.name.toLowerCase() === name.toLowerCase());
+    if (!mat) {
+      mat = normalizeMaterialStructure({
+        id: "m_ddt_" + Date.now() + "_" + importedCount,
+        name,
+        brand,
+        code,
+        lot,
+        exp,
+        photo: ""
+      });
+      state.materials.push(mat);
+    } else {
+      normalizeMaterialStructure(mat);
+      if (mat.lots.some(l => cleanDisplayText(l.lot,"").toLowerCase() === lot.toLowerCase() && cleanDisplayText(l.brand).toLowerCase() === brand.toLowerCase())) return;
+      mat.lots.push({
+        lotId: "lot_" + Date.now() + "_" + importedCount,
+        lot,
+        brand,
+        code,
+        exp,
+        photo: "",
+        addedAt: new Date().toISOString()
+      });
+      syncPrimaryMaterialFields(mat);
+    }
+    importedCount++;
+  });
+
+  if (!importedCount) {
+    alert("Compila almeno un prodotto con Nome e Lotto valido prima di confermare.");
+    return;
+  }
+
+  addAuditLog("Importazione DDT", `Caricati ${importedCount} lotti da fornitore ${defaultSup}`);
+  await saveStateToCloud();
+  renderMaterialsTable();
+  loadRecipeIngredients();
+  closeDdtModal();
+  alert(`✅ Caricati ${importedCount} prodotti e lotti nel magazzino attivo!`);
+}
+
+function parseBarcodeGS1(raw) {
+  const clean = String(raw || "").trim();
+  const gs1Lot = clean.match(/\(10\)([^\(\)]+)/) || clean.match(/^01\d{14}(?:17\d{6})?10([A-Z0-9\-]+)/i);
+  const gs1Exp = clean.match(/\(17\)(\d{6})/) || clean.match(/01\d{14}17(\d{6})/);
+  let expFormatted = "";
+  if (gs1Exp && gs1Exp[1]) {
+    const s = gs1Exp[1];
+    expFormatted = `${s.slice(4, 6)}/${s.slice(2, 4)}/20${s.slice(0, 2)}`;
+  }
+  return {
+    code: clean,
+    extractedLot: gs1Lot ? gs1Lot[1].trim() : "",
+    extractedExp: expFormatted
+  };
+}
+
+async function openScanner(target, rowIndex = null) {
+  scanTargetContext = { target, rowIndex };
+  document.getElementById("cameraModal").classList.remove("hidden");
+  document.getElementById("scanStatus").textContent = "Avvio fotocamera posteriore...";
+  try {
+    codeReader = new ZXing.BrowserMultiFormatReader();
+    const devices = await codeReader.listVideoInputDevices();
+    const backCam = devices.find(d => /back|rear|environment/i.test(d.label)) || devices[devices.length - 1];
+    const deviceId = backCam ? backCam.deviceId : undefined;
+    document.getElementById("scanStatus").textContent = "Inquadra il codice a barre nella linea rossa...";
+    codeReader.decodeFromVideoDevice(deviceId, "cameraVideo", (result, err) => {
+      if (result) {
+        const text = result.getText();
+        closeScanner();
+        handleScannedBarcode(text);
+      }
+    });
+  } catch (err) {
+    document.getElementById("scanStatus").textContent = "Fotocamera diretta non disponibile: usa il pulsante 'Scatta Foto' qui sotto.";
+  }
+}
+
+function closeScanner() {
+  if (codeReader) {
+    try { codeReader.reset(); } catch (e) {}
+  }
+  document.getElementById("cameraModal").classList.add("hidden");
+}
+
+function decodeBarcodeFromPhoto(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = async () => {
+    try {
+      const reader = new ZXing.BrowserMultiFormatReader();
+      const res = await reader.decodeFromImageElement(img);
+      closeScanner();
+      handleScannedBarcode(res.getText());
+    } catch (e) {
+      alert("⚠️ Codice a barre non leggibile nella foto. Riprova avvicinando meglio l'etichetta.");
+    }
+    URL.revokeObjectURL(url);
+  };
+  img.src = url;
+  input.value = "";
+}
+
+async function handleScannedBarcode(rawCode) {
+  const parsed = parseBarcodeGS1(rawCode);
+  if (scanTargetContext && scanTargetContext.target === "magazzino") {
+    document.getElementById("matCode").value = parsed.code;
+    if (parsed.extractedLot) document.getElementById("matLot").value = parsed.extractedLot;
+    if (parsed.extractedExp) document.getElementById("matExp").value = parsed.extractedExp;
+    return;
+  }
+
+  if (scanTargetContext && scanTargetContext.target === "row") {
+    const idx = scanTargetContext.rowIndex;
+    const row = currentRecipeRows[idx];
+    if (!row) return;
+    if (parsed.extractedLot) {
+      row.lot = parsed.extractedLot;
+      if (parsed.extractedExp) row.exp = parsed.extractedExp;
+      row.code = parsed.code;
+      renderProdIngredients();
+      return;
+    }
+    pendingLinkMatId = row.matId;
+    pendingLinkEan = parsed.code;
+    document.getElementById("scannedEanDisplay").textContent = parsed.code;
+    document.getElementById("linkMatName").value = row.name;
+    document.getElementById("linkRealLot").value = row.lot !== "DA SCANSIONARE" ? row.lot : "";
+    const parsedExp = parseExpiryDate(row.exp);
+    document.getElementById("linkRealExp").value = parsedExp ? `${parsedExp.getFullYear()}-${String(parsedExp.getMonth()+1).padStart(2,"0")}-${String(parsedExp.getDate()).padStart(2,"0")}` : "";
+    document.getElementById("linkBarcodeModal").classList.remove("hidden");
+  }
+}
+
+function closeLinkBarcodeModal() {
+  document.getElementById("linkBarcodeModal").classList.add("hidden");
+}
+
+async function confirmLinkBarcodeLot() {
+  const realLot = document.getElementById("linkRealLot").value.trim();
+  const realExpRaw = document.getElementById("linkRealExp").value.trim();
+  const realExp = realExpRaw ? formatDateIT(realExpRaw) : "-";
+  if (!realLot) {
+    alert("Inserisci il Lotto Effettivo reale.");
+    return;
+  }
+  const mat = state.materials.find(m => m.id === pendingLinkMatId);
+  if (mat) {
+    normalizeMaterialStructure(mat);
+    mat.code = pendingLinkEan;
+    mat.lots.push({
+      lotId: "lot_" + Date.now(),
+      lot: realLot,
+      brand: mat.brand || "-",
+      code: pendingLinkEan,
+      exp: realExp,
+      photo: "",
+      addedAt: new Date().toISOString()
+    });
+    syncPrimaryMaterialFields(mat);
+    state.barcodeMap[pendingLinkEan] = mat.id;
+  }
+  currentRecipeRows.forEach(r => {
+    if (r.matId === pendingLinkMatId) {
+      r.code = pendingLinkEan;
+      r.lot = realLot;
+      r.exp = realExp;
+    }
+  });
+  addAuditLog("Collegamento Barcode", `${mat ? mat.name : pendingLinkEan} → Lotto ${realLot}`);
+  await saveStateToCloud();
+  renderProdIngredients();
+  closeLinkBarcodeModal();
+}
+
+function renderRecipeCheckboxes() {
+  const q = (document.getElementById("filterRecipeMatInput").value || "").toLowerCase().trim();
+  const box = document.getElementById("recipeBuilderCheckboxes");
+  const sortedRecs = [...state.recipes].sort((a, b) => a.name.localeCompare(b.name, "it"));
+  const sortedMats = [...state.materials].filter(m => !isSuspiciousMaterialName(m.name)).sort((a, b) => cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it"));
+
+  const items = [
+    ...sortedRecs.map(r => {
+      const latestB = (state.batches || []).find(b => b.recipeId === r.id || (b.recipeName || "").toLowerCase() === r.name.toLowerCase());
+      const lotInfo = latestB ? ` — Ultimo lotto: ${latestB.finalLot}` : "";
+      return { id: `semi_rec:${r.id}`, label: `🍰 [SEMILAVORATO] ${r.name}${lotInfo}`, isSemi: true };
+    }),
+    ...sortedMats.map(m => ({ id: m.id, label: `${cleanDisplayText(m.name)} (${cleanDisplayText(m.brand)})`, isSemi: false }))
+  ].filter(it => !q || it.label.toLowerCase().includes(q));
+
+  box.innerHTML = items.map(it => `
+    <label style="display:flex; align-items:center; gap:8px; padding:5px 4px; border-bottom:1px solid #f1f5f9; font-weight:600; color:${it.isSemi ? "#5b21b6" : "var(--text)"}; cursor:pointer;">
+      <input type="checkbox" value="${escapeHtml(it.id)}" style="width:18px; height:18px; margin:0;" />
+      <span>${escapeHtml(it.label)}</span>
+    </label>
+  `).join("");
+}
+
+async function createNewRecipe() {
+  const name = document.getElementById("newRecipeName").value.trim();
+  if (!name) {
+    alert("Inserisci il nome della nuova ricetta.");
+    return;
+  }
+  const checked = Array.from(document.querySelectorAll("#recipeBuilderCheckboxes input:checked")).map(cb => cb.value);
+  if (!checked.length) {
+    alert("Seleziona almeno un ingrediente.");
+    return;
+  }
+  const newRec = {
+    id: "r_" + Date.now(),
+    name,
+    materialIds: checked
+  };
+  state.recipes.push(newRec);
+  addAuditLog("Nuova Ricetta", `Creata ricetta "${name}" (${checked.length} ingredienti)`);
+  await saveStateToCloud();
+  document.getElementById("newRecipeName").value = "";
+  renderRecipeSelect();
+  renderRecipesList();
+  alert(`✅ Ricetta "${name}" creata!`);
+}
+
+async function deleteRecipe(recId) {
+  const rec = state.recipes.find(r => r.id === recId);
+  if (!rec) return;
+  if (!confirm(`Eliminare la ricetta "${rec.name}"?`)) return;
+  state.recipes = state.recipes.filter(r => r.id !== recId);
+  addAuditLog("Eliminazione Ricetta", `Eliminata "${rec.name}"`);
+  await saveStateToCloud();
+  renderRecipeSelect();
+  renderRecipesList();
+}
+
+function renderRecipesList() {
+  const list = document.getElementById("recipesList");
+  const q = (document.getElementById("searchRecipeInput")?.value || "").toLowerCase().trim();
+  const allSorted = [...state.recipes].sort((a, b) => cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it"));
+  const sorted = allSorted.filter(r => !q || cleanDisplayText(r.name).toLowerCase().includes(q));
+  document.getElementById("recipeCountBadge").textContent = q ? `${sorted.length} di ${allSorted.length}` : allSorted.length;
+  if (!sorted.length) { list.innerHTML = `<p style="color:var(--muted);">Nessuna ricetta trovata.</p>`; return; }
+  list.innerHTML = sorted.map(r => `
+    <div style="border:1px solid var(--border); border-radius:10px; padding:10px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div>
+        <div style="font-weight:700; font-size:15px;">${escapeHtml(cleanDisplayText(r.name))}</div>
+        <div style="font-size:11px; color:var(--muted);">${(r.materialIds || []).length} ingredienti collegati</div>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button class="btn btn-primary btn-sm" onclick="useRecipeFromTab('${r.id}')">Usa →</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteRecipe('${r.id}')">🗑️ Elimina</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+function useRecipeFromTab(recId) {
+  document.getElementById("recipeSelect").value = recId;
+  loadRecipeIngredients();
+  switchTab("tab-prod", document.querySelector("nav button"));
+}
+
+
+function validateProductionBeforeSave() {
+  const recId = document.getElementById("recipeSelect").value;
+  const rec = state.recipes.find(r => r.id === recId);
+  const finalLot = document.getElementById("finalLotInput").value.trim();
+  if (!rec || !finalLot) {
+    alert("Seleziona una ricetta e verifica il Lotto Finale.");
+    return false;
+  }
+  if (!currentRecipeRows.length) {
+    alert("Aggiungi almeno un ingrediente o semilavorato prima di registrare.");
+    return false;
+  }
+  const expired = currentRecipeRows.filter(r => expiryStatus(r.exp, r.lot).level === "expired");
+  if (expired.length) {
+    const list = expired.map(r => `• ${cleanDisplayText(r.name)} — lotto ${cleanDisplayText(r.lot)}, scaduto il ${cleanDisplayText(r.exp)}`).join("\n");
+    if (!confirm(`🔴 ATTENZIONE: ${expired.length} ingredienti risultano scaduti:\n\n${list}\n\nVuoi registrare lo stesso questa produzione? La conferma verrà scritta nel registro attività.`)) return false;
+    addAuditLog("Conferma lotto scaduto", `${rec.name} — Lotto finale ${finalLot}: confermati ${expired.length} ingredienti scaduti (${expired.map(r => cleanDisplayText(r.name)).join(", ")})`);
+  }
+  const warnings = currentRecipeRows.filter(r => expiryStatus(r.exp, r.lot).level === "warning");
+  if (warnings.length) {
+    const list = warnings.map(r => `• ${cleanDisplayText(r.name)} — ${expiryStatus(r.exp, r.lot).label}`).join("\n");
+    if (!confirm(`🟡 Da controllare:\n\n${list}\n\nVuoi registrare lo stesso?`)) return false;
+  }
+  const sameLotOtherProduct = (state.batches || []).find(b => b.finalLot === finalLot && b.recipeId !== rec.id && cleanDisplayText(b.recipeName).toLowerCase() !== cleanDisplayText(rec.name).toLowerCase());
+  if (sameLotOtherProduct) {
+    if (!confirm(`⚠️ Il lotto finale ${finalLot} è già usato per "${cleanDisplayText(sameLotOtherProduct.recipeName)}".\n\nUsare lo stesso lotto per due prodotti diversi crea confusione nei controlli. Vuoi continuare lo stesso?`)) return false;
+    addAuditLog("Conferma lotto finale duplicato", `${finalLot} usato anche per ${sameLotOtherProduct.recipeName} e ${rec.name}`);
+  }
+  return true;
+}
+
+async function withProductionSaveLock(buttonText, fn) {
+  if (isSavingProduction) {
+    showToast("Salvataggio già in corso, aspetta un attimo.");
+    return null;
+  }
+  isSavingProduction = true;
+  const buttons = Array.from(document.querySelectorAll("[data-save-action]"));
+  const oldTexts = buttons.map(b => b.textContent);
+  buttons.forEach(b => { b.disabled = true; });
+  if (buttons[0]) buttons[0].textContent = "⏳ Sto salvando...";
+  try {
+    return await fn();
+  } finally {
+    isSavingProduction = false;
+    buttons.forEach((b, i) => { b.disabled = false; b.textContent = oldTexts[i]; });
+    renderProductionSummary();
+    renderDashboard();
+  }
+}
+
+function collectCurrentBatchObject() {
+  const recId = document.getElementById("recipeSelect").value;
+  const rec = state.recipes.find(r => r.id === recId);
+  const prodDate = document.getElementById("prodDate").value || getLocalTodayISO();
+  const finalLot = document.getElementById("finalLotInput").value.trim();
+  const qty = document.getElementById("prodQty").value.trim();
+  const expDate = document.getElementById("prodExp").value || "";
+
+  if (!rec || !finalLot) {
+    alert("Seleziona una ricetta e verifica il Lotto Finale.");
+    return null;
+  }
+
+  return {
+    id: "batch_" + Date.now(),
+    recipeId: rec.id,
+    recipeName: rec.name,
+    prodDate,
+    finalLot,
+    qty,
+    expDate,
+    operator: state.operator,
+    createdAt: new Date().toISOString(),
+    ingredients: JSON.parse(JSON.stringify(currentRecipeRows))
+  };
+}
+
+function getOrCreateBatchNoDuplicate(batch) {
+  const existing = (state.batches || []).find(b =>
+    b.finalLot === batch.finalLot &&
+    b.prodDate === batch.prodDate &&
+    (b.recipeId === batch.recipeId || b.recipeName === batch.recipeName)
+  );
+  if (existing) {
+    existing.qty = batch.qty || existing.qty;
+    existing.expDate = batch.expDate || existing.expDate;
+    existing.operator = batch.operator;
+    existing.ingredients = batch.ingredients;
+    saveStateToCloud();
+    return { batch: existing, isNew: false };
+  }
+
+  state.batches.unshift(batch);
+  const match = batch.finalLot.match(/-(\d+)$/);
+  if (match) {
+    const num = parseInt(match[1], 10);
+    state.lastLotSeqByDate[batch.prodDate] = Math.max(state.lastLotSeqByDate[batch.prodDate] || 0, num);
+  }
+  addAuditLog("Registrazione Produzione", `${batch.recipeName} — Lotto ${batch.finalLot} (${batch.ingredients.length} ingr.)`);
+  rememberRecentRecipe(batch.recipeId);
+  saveStateToCloud();
+  return { batch, isNew: true };
+}
+
+function buildHaccpSheetHTML(batch) {
+  const rows = batch.ingredients || [];
+  const totalSlots = Math.max(12, rows.length);
+  const isCompact = rows.length > 13 ? "df-compact" : "";
+
+  let tableRowsHtml = "";
+  for (let i = 0; i < totalSlots; i++) {
+    const ing = rows[i];
+    const rightMergedCells = i === 0 ? `
+      <td rowspan="${totalSlots}" class="df-final-merged-cell">${formatDateIT(batch.prodDate)}</td>
+      <td rowspan="${totalSlots}" class="df-final-lot-hero">
+        <span class="df-final-lot-number">${escapeHtml(batch.finalLot)}</span>
+      </td>
+    ` : "";
+
+    if (ing) {
+      tableRowsHtml += `
+        <tr>
+          <td>
+            <div class="df-mp-name">${escapeHtml(cleanDisplayText(ing.name))}</div>
+            <div class="df-mp-sub">${escapeHtml(cleanDisplayText(ing.brand))}</div>
+          </td>
+          <td class="df-code-cell">${escapeHtml(ing.code || "-")}</td>
+          <td class="df-lot-cell">${escapeHtml(ing.lot || "-")}</td>
+          <td style="text-align:center;">${escapeHtml(ing.exp || "-")}</td>
+          ${rightMergedCells}
+        </tr>
+      `;
+    } else {
+      tableRowsHtml += `
+        <tr class="df-empty-row">
+          <td></td><td></td><td></td><td></td>
+          ${rightMergedCells}
+        </tr>
+      `;
+    }
+  }
+
+  return `
+    <div class="${isCompact}" style="background:#ffffff; color:#111827;">
+      <div class="df-top-grid">
+        <div class="df-top-left">
+          <div style="font-weight:900; font-size:13pt; color:#0f172a; letter-spacing:0.4px;">DOLCE FOLLIA</div>
+          <div style="font-size:8.2pt; color:#334155; margin-top:2px;">Laboratorio di Pasticceria Artigianale — Salerno</div>
+          <div style="font-size:7.6pt; color:#64748b; margin-top:1px;">Sistema Autocontrollo HACCP • Reg. CE 852/2004 & 178/2002</div>
+        </div>
+        <div class="df-top-right">
+          <div class="df-mod-header">MODULO TRACCIABILITÀ INTERNA</div>
+          <table class="df-mod-meta">
+            <tr>
+              <td><strong>Codice:</strong> MOD-TRACC-01<br/><strong>Operatore:</strong> ${escapeHtml(batch.operator || "-")}</td>
+              <td><strong>Data:</strong> ${formatDateIT(batch.prodDate)}<br/><strong>Quantità:</strong> ${escapeHtml(batch.qty || "-")}</td>
+            </tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="df-banner">
+        <div class="df-banner-main">SCHEDA DI RINTRACCIABILITÀ DI PRODUZIONE</div>
+        <div class="df-banner-sub">REGISTRAZIONE LOTTI MATERIE PRIME E PRODOTTO FINITO</div>
+      </div>
+
+      <div class="df-prod-bar">
+        <div class="df-prod-cell"><strong>PRODOTTO REALIZZATO:</strong> ${escapeHtml(batch.recipeName)}</div>
+        <div class="df-prod-cell"><strong>SCADENZA / TMC:</strong> ${batch.expDate ? formatDateIT(batch.expDate) : "Da etichetta / banco"}</div>
+      </div>
+
+      <table class="df-main-table">
+        <thead>
+          <tr>
+            <th style="width:27%;">Materia Prima / Semilavorato</th>
+            <th style="width:17%;">Codice Articolo</th>
+            <th style="width:16%;">Lotto Ingresso</th>
+            <th style="width:12%;">Scadenza</th>
+            <th style="width:13%;">Data Prod.</th>
+            <th style="width:15%;">LOTTO FINALE</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${tableRowsHtml}
+        </tbody>
+      </table>
+
+      <div class="df-sign-box">
+        <div><strong>Verifica Responsabile Produzione:</strong> ${escapeHtml(batch.operator || "")}</div>
+        <div><strong>Firma Operatore:</strong> ___________________________</div>
+      </div>
+
+      <div class="df-page-footer">
+        <span>Dolce Follia — Registro Digitale Lotti & Rintracciabilità</span>
+        <span>Documento generato il ${new Date().toLocaleDateString("it-IT")}</span>
+      </div>
+    </div>
+  `;
+}
+
+async function saveProductionOnly() {
+  if (!validateProductionBeforeSave()) return;
+  await withProductionSaveLock("Registra produzione", async () => {
+    const raw = collectCurrentBatchObject();
+    if (!raw) return;
+    const { batch, isNew } = getOrCreateBatchNoDuplicate(raw);
+    await saveStateToCloud();
+    if (isNew) {
+      updateAutoLot();
+      showToast(`✅ Produzione "${cleanDisplayText(batch.recipeName)}" registrata. Lotto ${batch.finalLot}.`);
+    } else {
+      showToast(`ℹ️ Lotto ${batch.finalLot} già registrato: aggiornato senza doppioni.`);
+    }
+  });
+}
+
+async function saveAndPrintPDF() {
+  if (!validateProductionBeforeSave()) return;
+  await withProductionSaveLock("Registra e stampa", async () => {
+    const raw = collectCurrentBatchObject();
+    if (!raw) return;
+    const { batch } = getOrCreateBatchNoDuplicate(raw);
+    await saveStateToCloud();
+    printBatchSheet(batch);
+  });
+}
+
+function printBatchSheet(batch) {
+  document.body.className = "print-mode-a4";
+  document.getElementById("printSheet").innerHTML = buildHaccpSheetHTML(batch);
+  window.print();
+}
+
+async function saveAndDownloadDirectPDF() {
+  if (!validateProductionBeforeSave()) return;
+  await withProductionSaveLock("Registra e scarica PDF", async () => {
+    const raw = collectCurrentBatchObject();
+    if (!raw) return;
+    const { batch } = getOrCreateBatchNoDuplicate(raw);
+    await saveStateToCloud();
+    await downloadBatchAsPDF(batch);
+    showToast(`✅ Produzione registrata e PDF scaricato. Lotto ${batch.finalLot}.`);
+  });
+}
+
+async function downloadBatchAsPDF(batch) {
+  const staging = document.getElementById("pdfRenderStaging");
+  const appWrapper = document.querySelector("main") || document.getElementById("tab-prod").parentElement;
+  const headerEl = document.querySelector("header");
+  const navEl = document.querySelector("nav");
+
+  const prevScrollY = window.scrollY;
+  window.scrollTo(0, 0);
+
+  if (headerEl) headerEl.style.display = "none";
+  if (navEl) navEl.style.display = "none";
+  if (appWrapper) appWrapper.style.display = "none";
+
+  staging.innerHTML = buildHaccpSheetHTML(batch);
+  staging.style.cssText = "display:block; position:relative; width:770px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
+
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 350)));
+
+  const safeName = batch.recipeName.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const filename = `Lotto_${batch.finalLot}_${safeName}.pdf`;
+
+  try {
+    await html2pdf()
+      .set({
+        margin: [5, 5, 5, 5],
+        filename,
+        image: { type: "jpeg", quality: 0.98 },
+        html2canvas: {
+          scale: 2,
+          useCORS: true,
+          backgroundColor: "#ffffff",
+          windowWidth: 800,
+          scrollX: 0,
+          scrollY: 0
+        },
+        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" }
+      })
+      .from(staging)
+      .save();
+  } finally {
+    staging.innerHTML = "";
+    staging.style.cssText = "display:none;";
+    if (headerEl) headerEl.style.display = "";
+    if (navEl) navEl.style.display = "";
+    if (appWrapper) appWrapper.style.display = "";
+    window.scrollTo(0, prevScrollY);
+  }
+}
+
+function buildLabelHTML(batch, svgId) {
+  return `
+    <div style="font-weight:900; font-size:9pt; letter-spacing:0.4px; border-bottom:1px solid #000; padding-bottom:1mm; margin-bottom:1mm;">
+      DOLCE FOLLIA
+    </div>
+    <div style="font-weight:800; font-size:8pt; line-height:1.15; margin-bottom:1mm;">
+      ${escapeHtml(batch.recipeName)}
+    </div>
+    <div style="font-size:7pt; margin-bottom:1mm;">
+      Prod: <strong>${formatDateIT(batch.prodDate)}</strong> ${batch.expDate ? "• Scad: <strong>" + formatDateIT(batch.expDate) + "</strong>" : ""}
+    </div>
+    <div style="font-weight:900; font-size:11pt; letter-spacing:0.6px; margin-bottom:0.5mm;">
+      LOTTO: ${escapeHtml(batch.finalLot)}
+    </div>
+    <svg id="${svgId}" style="max-width:100%; height:9mm;"></svg>
+  `;
+}
+
+function openLabelPreview(existingBatch = null) {
+  const raw = existingBatch || collectCurrentBatchObject();
+  if (!raw) return;
+  const batch = existingBatch || raw; // Anteprima: non registra la produzione
+  window._currentLabelBatch = batch;
+  document.getElementById("labelModalContent").innerHTML = `
+    <div class="label-box-preview">
+      ${buildLabelHTML(batch, "previewLabelBarcode")}
+    </div>
+  `;
+  try {
+    JsBarcode("#previewLabelBarcode", batch.finalLot, {
+      format: "CODE128",
+      width: 1.4,
+      height: 24,
+      displayValue: false,
+      margin: 0
+    });
+  } catch (e) {}
+  document.getElementById("labelPreviewModal").classList.remove("hidden");
+}
+
+function closeLabelPreview() {
+  document.getElementById("labelPreviewModal").classList.add("hidden");
+}
+
+function executePrintLabel() {
+  const batch = window._currentLabelBatch;
+  if (!batch) return;
+  document.body.className = "print-mode-label";
+  document.getElementById("printLabelSheet").innerHTML = buildLabelHTML(batch, "printLabelBarcode");
+  try {
+    JsBarcode("#printLabelBarcode", batch.finalLot, {
+      format: "CODE128",
+      width: 1.4,
+      height: 24,
+      displayValue: false,
+      margin: 0
+    });
+  } catch (e) {}
+  window.print();
+}
+
+function initReportSelectors() {
+  const monthInput = document.getElementById("reportMonthInput");
+  if (!monthInput.value) {
+    monthInput.value = getLocalTodayISO().slice(0, 7);
+  }
+  const yearSel = document.getElementById("reportYearSelect");
+  if (!yearSel.options.length) {
+    const currentYear = new Date().getFullYear();
+    for (let y = currentYear; y >= currentYear - 3; y--) {
+      const opt = document.createElement("option");
+      opt.value = String(y);
+      opt.textContent = String(y);
+      yearSel.appendChild(opt);
+    }
+  }
+}
+
+function renderHistory() {
+  const q = (document.getElementById("searchLotInput").value || "").toLowerCase().trim();
+  const list = document.getElementById("historyList");
+  const filtered = (state.batches || []).filter(b => {
+    if (!q) return true;
+    const inIng = (b.ingredients || []).some(i =>
+      (i.lot || "").toLowerCase().includes(q) || (i.name || "").toLowerCase().includes(q)
+    );
+    return (b.finalLot || "").toLowerCase().includes(q) ||
+      (b.recipeName || "").toLowerCase().includes(q) ||
+      (b.operator || "").toLowerCase().includes(q) ||
+      inIng;
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = `<p style="font-size:13px; color:var(--muted);">Nessuna produzione registrata trovata.</p>`;
+    return;
+  }
+
+  list.innerHTML = filtered.slice(0, 80).map(b => `
+    <div style="border:1px solid var(--border); border-radius:10px; padding:10px; margin-bottom:8px; background:#fff;">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+        <div>
+          <div style="font-weight:800; font-size:14px;">${escapeHtml(b.recipeName)}</div>
+          <div style="font-size:12px; color:var(--muted);">
+            Lotto Finale: <strong style="font-family:monospace; color:#0369a1;">${escapeHtml(b.finalLot)}</strong> • Data: <strong>${formatDateIT(b.prodDate)}</strong> • Op: <strong>${escapeHtml(b.operator)}</strong>
+          </div>
+        </div>
+        <button class="btn btn-danger btn-sm" style="padding:3px 7px; font-size:11px;" onclick='deleteBatchById("${b.id}")' title="Elimina lotto">🗑️ Elimina</button>
+      </div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+        <button class="btn btn-blue btn-sm" onclick='downloadBatchById("${b.id}")'>📥 Scarica PDF</button>
+        <button class="btn btn-accent btn-sm" onclick='printBatchById("${b.id}")'>🖨️ Stampa A4</button>
+        <button class="btn btn-dark btn-sm" onclick='labelBatchById("${b.id}")'>🏷️ Etichetta</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function deleteBatchById(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (!b) return;
+  if (!confirm(`Eliminare dallo storico "${b.recipeName}" (Lotto ${b.finalLot})?`)) return;
+  state.batches = state.batches.filter(x => x.id !== id);
+  addAuditLog("Eliminazione Lotto", `Eliminato ${b.recipeName} — Lotto ${b.finalLot}`);
+  await saveStateToCloud();
+  renderHistory();
+  updateAutoLot();
+}
+
+function downloadBatchById(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (b) downloadBatchAsPDF(b);
+}
+
+function printBatchById(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (b) printBatchSheet(b);
+}
+
+function labelBatchById(id) {
+  const b = state.batches.find(x => x.id === id);
+  if (b) openLabelPreview(b);
+}
+
+async function generatePeriodReportPDF(mode) {
+  const monthVal = document.getElementById("reportMonthInput").value || getLocalTodayISO().slice(0, 7);
+  const yearVal = document.getElementById("reportYearSelect").value || String(new Date().getFullYear());
+  const prefix = mode === "month" ? monthVal : yearVal;
+  const label = mode === "month" ? `Mese ${monthVal}` : `Anno ${yearVal}`;
+
+  const matching = (state.batches || []).filter(b => (b.prodDate || "").startsWith(prefix));
+  if (!matching.length) {
+    alert(`Nessuna produzione trovata per il periodo selezionato (${label}).`);
+    return;
+  }
+
+  const rowsHtml = matching.map(b => {
+    const ings = (b.ingredients || []).map(i => `${i.name} [${i.lot}]`).join(", ");
+    return `
+      <tr>
+        <td style="border:1px solid #374151; padding:4px;">${formatDateIT(b.prodDate)}</td>
+        <td style="border:1px solid #374151; padding:4px; font-weight:700;">${escapeHtml(b.finalLot)}</td>
+        <td style="border:1px solid #374151; padding:4px;">${escapeHtml(b.recipeName)}</td>
+        <td style="border:1px solid #374151; padding:4px;">${escapeHtml(b.operator)}</td>
+        <td style="border:1px solid #374151; padding:4px; font-size:7.5pt;">${escapeHtml(ings)}</td>
+      </tr>
+    `;
+  }).join("");
+
+  const staging = document.getElementById("pdfRenderStaging");
+  const appWrapper = document.querySelector("main") || document.getElementById("tab-prod").parentElement;
+  const headerEl = document.querySelector("header");
+  const navEl = document.querySelector("nav");
+
+  const prevScrollY = window.scrollY;
+  window.scrollTo(0, 0);
+
+  if (headerEl) headerEl.style.display = "none";
+  if (navEl) navEl.style.display = "none";
+  if (appWrapper) appWrapper.style.display = "none";
+
+  staging.innerHTML = `
+    <div style="font-family:Arial,sans-serif; color:#111827;">
+      <div style="border:1px solid #374151; padding:8px; margin-bottom:8px; background:#eef2f6;">
+        <div style="font-weight:900; font-size:13pt;">DOLCE FOLLIA — RIEPILOGO PRODUZIONI & RINTRACCIABILITÀ</div>
+        <div style="font-size:9.5pt; margin-top:2px;">Periodo: <strong>${label}</strong> • Totale Lotti Prodotti: <strong>${matching.length}</strong></div>
+      </div>
+      <table style="width:100%; border-collapse:collapse; font-size:8.2pt;">
+        <thead>
+          <tr style="background:#e5ebf1;">
+            <th style="border:1px solid #374151; padding:5px;">Data</th>
+            <th style="border:1px solid #374151; padding:5px;">Lotto Finale</th>
+            <th style="border:1px solid #374151; padding:5px;">Prodotto</th>
+            <th style="border:1px solid #374151; padding:5px;">Operatore</th>
+            <th style="border:1px solid #374151; padding:5px;">Lotti Materie Prime Utilizzate</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+  staging.style.cssText = "display:block; position:relative; width:1080px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
+
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 350)));
+
+  try {
+    await html2pdf()
+      .set({
+        margin: [6, 6, 6, 6],
+        filename: `Report_HACCP_${prefix}.pdf`,
+        image: { type: "jpeg", quality: 0.98 },
+        html2canvas: { scale: 2, backgroundColor: "#ffffff", windowWidth: 1120, scrollX: 0, scrollY: 0 },
+        jsPDF: { unit: "mm", format: "a4", orientation: "landscape" }
+      })
+      .from(staging)
+      .save();
+  } finally {
+    staging.innerHTML = "";
+    staging.style.cssText = "display:none;";
+    if (headerEl) headerEl.style.display = "";
+    if (navEl) navEl.style.display = "";
+    if (appWrapper) appWrapper.style.display = "";
+    window.scrollTo(0, prevScrollY);
+  }
+}
+
+function exportIncrementalCSV() {
+  const header = ["Data_Produzione", "Lotto_Finale", "Prodotto", "Quantita", "Operatore", "Materia_Prima", "Marca_Fornitore", "Codice", "Lotto_Ingresso", "Scadenza"];
+  const lines = [header.join(";")];
+  (state.batches || []).forEach(b => {
+    (b.ingredients || []).forEach(i => {
+      lines.push([
+        formatDateIT(b.prodDate),
+        b.finalLot,
+        `"${(b.recipeName || "").replace(/"/g, '""')}"`,
+        `"${(b.qty || "").replace(/"/g, '""')}"`,
+        b.operator,
+        `"${(i.name || "").replace(/"/g, '""')}"`,
+        `"${(i.brand || "").replace(/"/g, '""')}"`,
+        `"${(i.code || "").replace(/"/g, '""')}"`,
+        `"${(i.lot || "").replace(/"/g, '""')}"`,
+        `"${(i.exp || "").replace(/"/g, '""')}"`
+      ].join(";"));
+    });
+  });
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `Registro_Lotti_DolceFollia_${getLocalTodayISO()}.csv`;
+  a.click();
+}
+
+function exportBackupJSON() {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `Backup_DolceFollia_${getLocalTodayISO()}.json`;
+  a.click();
+}
+
+function renderAuditLogs() {
+  const list = document.getElementById("auditLogList");
+  const logs = state.auditLogs || [];
+  if (!logs.length) {
+    list.innerHTML = `<p style="font-size:12px; color:var(--muted);">Nessuna attività registrata.</p>`;
+    return;
+  }
+  list.innerHTML = logs.slice(0, 60).map(l => {
+    const dt = new Date(l.timestamp);
+    const when = isNaN(dt) ? l.timestamp : dt.toLocaleString("it-IT");
+    return `
+      <div style="font-size:11px; padding:5px 0; border-bottom:1px solid var(--border);">
+        <strong>${escapeHtml(cleanDisplayText(l.operator, "Operatore"))}</strong> • <span style="color:#0369a1; font-weight:700;">${escapeHtml(cleanDisplayText(l.action, "Attività"))}</span>: ${escapeHtml(cleanDisplayText(l.details, "Dettaglio non disponibile"))}
+        <div style="font-size:10px; color:var(--muted);">${when}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function openVideoTour() {
+  currentTourStep = 0;
+  renderVideoTourStep();
+  document.getElementById("videoTourModal").classList.remove("hidden");
+}
+
+function closeVideoTour() {
+  document.getElementById("videoTourModal").classList.add("hidden");
+}
+
+function stepVideoTour(delta) {
+  currentTourStep += delta;
+  if (currentTourStep < 0) currentTourStep = 0;
+  if (currentTourStep >= TOUR_STEPS.length) {
+    closeVideoTour();
+    return;
+  }
+  renderVideoTourStep();
+}
+
+function renderVideoTourStep() {
+  const step = TOUR_STEPS[currentTourStep];
+  document.getElementById("tourSlideContainer").innerHTML = `
+    <div class="tour-screen">
+      <div>
+        <span style="background:#ede9fe; color:#5b21b6; font-size:11px; font-weight:800; padding:3px 8px; border-radius:999px;">${step.badge}</span>
+        <h3 style="margin:8px 0 6px 0; font-size:16px; color:var(--primary);">${step.title}</h3>
+        <p style="font-size:13px; color:#334155; margin:0 0 10px 0;">${step.desc}</p>
+      </div>
+      ${step.mockup}
+    </div>
+  `;
+  document.getElementById("tourDots").innerHTML = TOUR_STEPS.map((_, idx) =>
+    `<span class="tour-dot ${idx === currentTourStep ? "active" : ""}"></span>`
+  ).join("");
+  document.getElementById("tourPrevBtn").disabled = currentTourStep === 0;
+  document.getElementById("tourNextBtn").textContent = currentTourStep === TOUR_STEPS.length - 1 ? "Fine ✓" : "Avanti →";
+}
+
+function renderAll() {
+  injectQuickRecipeUI();
+  renderOperators();
+  renderDashboard();
+  renderRecipeSelect();
+  if (!document.getElementById("prodDate").value) {
+    document.getElementById("prodDate").value = getLocalTodayISO();
+  }
+  updateAutoLot();
+  loadRecipeIngredients();
+  renderDashboard();
+  renderProductionSummary();
+}
+
+window.addEventListener("popstate", () => {
+  const tabId = (location.hash || "#tab-prod").slice(1);
+  if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(tabId)) switchTab(tabId, null, false);
+});
+
+window.addEventListener("DOMContentLoaded", async () => {
+  initLogos();
+  ensureBaselineCatalog();
+  renderAll();
+  const initialTab = (location.hash || "#tab-prod").slice(1);
+  if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
+  await loadStateFromCloud();
+  renderAll();
+  if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
+});

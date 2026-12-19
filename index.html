@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Dolce Follia" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Dolce Follia — Tracciabilità & Lotti HACCP</title>
+  <!-- Icona Home Screen iOS/Android con logo Dolce Follia -->
+<link rel="apple-touch-icon" href="./logo_dolce_follia.jpg">
+<link rel="icon" type="image/png" href="./logo_dolce_follia.jpg">
+<!-- Modalità App a schermo intero su iPhone -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dolce Follia">
+  <link rel="stylesheet" href="./style.css?v=20" />
+  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+</head>
+<body class="print-mode-a4">
+
+<header>
+  <div class="header-logo-wrap">
+    <img id="appHeaderLogo" class="header-logo" alt="Dolce Follia" onerror="tryNextLogoFallback(this)" />
+    <div>
+      <h1>DOLCE FOLLIA — Laboratorio</h1>
+      <div class="sub">
+        <span>Tracciabilità Lotti & HACCP</span>
+        <span id="cloudSyncBadge" class="sync-pill" onclick="showLastCloudError()" title="Tocca per stato sincronizzazione">☁️ Caricamento...</span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex; gap:6px; align-items:center;">
+    <button class="btn btn-sm" style="background:#7c3aed; color:#fff; padding:6px 9px;" onclick="openVideoTour()" title="Guarda Guida Interattiva">🎬 Guida</button>
+    <button class="btn btn-sm" style="background:#334155; color:#fff; padding:6px 9px;" onclick="forceRefreshApp()" title="Sincronizza Cloud">🔄</button>
+    <button class="operator-badge" onclick="goToOperator()" id="currentOpBadge" title="Cambia operatore">👨‍🍳 Cristian</button>
+  </div>
+</header>
+
+<main>
+  <!-- TAB 1: PRODUZIONE -->
+  <section id="tab-prod">
+    <div class="card dashboard-card">
+      <div class="dashboard-head">
+        <div>
+          <div class="dashboard-hello" id="dashboardHello">Ciao</div>
+          <div class="dashboard-sub" id="dashboardSub">Controllo avvisi in corso...</div>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="goToOperator()">Cambia operatore</button>
+      </div>
+      <div id="dashboardAlerts" class="dashboard-alerts"></div>
+      <div class="dashboard-actions">
+        <button class="btn btn-accent" onclick="startNewProductionForm(); document.getElementById('recipeSearchInput').focus();">➕ Nuova produzione</button>
+        <button class="btn btn-blue" onclick="switchTab('tab-lotti')">📄 Carica lotto / DDT</button>
+        <button class="btn btn-dark" onclick="switchTab('tab-storico')">📊 Registro e stampe</button>
+      </div>
+      <div id="recentRecipesBox"></div>
+    </div>
+
+    <div class="card" id="operatorCard">
+      <div class="card-title">1. Operatore in turno</div>
+      <div class="operator-grid" id="operatorGrid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>2. Prodotto / Ricetta & Lotto Finale</span>
+        <button class="btn btn-dark btn-sm" onclick="startNewProductionForm()">✨ Nuova Produzione</button>
+      </div>
+      <label for="recipeSearchInput">Cerca prodotto / ricetta</label>
+      <input type="search" id="recipeSearchInput" placeholder="Scrivi poche lettere, es. babà, crema, frolla..." oninput="renderRecipeSelect()" autocomplete="off" />
+      <label for="recipeSelect">Prodotto da realizzare (<span id="topRecipeCount">25</span> ricette pronte)</label>
+      <select id="recipeSelect" onchange="loadRecipeIngredients()"></select>
+
+      <div class="row-2">
+        <div>
+          <label>Data Lavorazione</label>
+          <input type="date" id="prodDate" onchange="updateAutoLot()" />
+        </div>
+        <div>
+          <label>Lotto Finale (Colonna Destra PDF)</label>
+          <div style="display:flex; gap:4px;">
+            <input type="text" id="finalLotInput" style="font-family:monospace; font-weight:700; font-size:16px; margin-bottom:10px;" />
+            <button class="btn btn-outline btn-sm" style="height:43px;" onclick="generateUniqueLot()" title="Genera nuovo lotto progressivo">+1</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="row-2">
+        <div>
+          <label>Quantità Prodotta (es. 5 kg / 10 teglie)</label>
+          <input type="text" id="prodQty" placeholder="Es. 5 kg" />
+        </div>
+        <div>
+          <label>Scadenza Prodotto Finito (opz.)</label>
+          <input type="date" id="prodExp" />
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>3. Ingredienti & Semilavorati Interni</span>
+        <div style="display:flex; gap:4px; flex-wrap:wrap;">
+          <button class="btn btn-purple btn-sm" onclick="openSemiModal()">🍰 + Semilavorato Interno</button>
+          <button class="btn btn-dark btn-sm" onclick="openAddIngModal()">+ Materia Prima</button>
+          <button class="btn btn-primary btn-sm" onclick="saveCurrentRecipeChanges()">💾 Salva Ricetta</button>
+        </div>
+      </div>
+      <p style="font-size:12px; color:var(--muted); margin-top:0;">
+        Se un ingrediente ha <strong>più lotti o marche/fornitori diversi</strong> in magazzino, scegli dal menu verde quale lotto/marca stai usando oggi.
+      </p>
+      <div id="prodIngredientsList"></div>
+    </div>
+
+    <div class="card final-actions-card">
+      <div class="card-title">4. Controlla e registra</div>
+      <div id="productionSummary" class="production-summary"></div>
+      <button class="btn btn-success btn-main-action" data-save-action onclick="saveProductionOnly()">
+        ✅ Registra produzione
+      </button>
+      <div class="secondary-actions">
+        <button class="btn btn-blue" data-save-action onclick="saveAndDownloadDirectPDF()">📥 Registra e scarica PDF</button>
+        <button class="btn btn-accent" data-save-action onclick="saveAndPrintPDF()">🖨️ Registra e stampa A4</button>
+        <button class="btn btn-dark" onclick="openLabelPreview()">🏷️ Anteprima etichetta</button>
+      </div>
+      <p class="action-note">L'anteprima etichetta non registra la produzione. Per salvare nello storico usa uno dei pulsanti "Registra".</p>
+    </div>
+  </section>
+
+  <!-- TAB 2: LOTTI INGRESSO & DDT -->
+  <section id="tab-lotti" class="hidden">
+    <div class="card" style="border:2px solid #0369a1; background:#f0f9ff;">
+      <div class="card-title" style="color:#075985;">📄 Carica DDT Fornitore da Foto (Carico Massivo in Magazzino)</div>
+      <p style="font-size:12px; color:#0c4a6e; margin-top:0;">
+        Arriva una bolla / DDT da qualsiasi fornitore? Scatta una foto: l'app legge automaticamente <strong>Fornitore, Prodotti, Lotti e Scadenze</strong> e li carica tutti insieme nel magazzino!
+      </p>
+      <button class="btn btn-blue" onclick="openDdtScanner()" style="font-size:14px;">
+        📄📸 Carica DDT da Foto (Riconosci Prodotti)
+      </button>
+      <input type="file" id="ddtPhotoInput" accept="image/*" capture="environment" class="hidden" onchange="processDdtPhoto(this)" />
+    </div>
+
+    <div class="card" style="border:2px solid var(--accent); background:#fffbeb;">
+      <div class="card-title" style="color:#92400e;">📸 Aggiungi Singolo Lotto o Censimento Prodotto</div>
+      <p style="font-size:12px; color:#78350f; margin-top:0;">
+        Se arriva un carico con un <strong>secondo lotto</strong> o una <strong>marca diversa</strong> dello stesso prodotto, inseriscilo qui: l'app manterrà <strong>tutti i lotti e le marche attive</strong> finché non archivi quello esaurito!
+      </p>
+      <div class="row-2">
+        <button class="btn btn-accent" onclick="quickPhotoAndCatalog()" style="font-size:13px;">
+          📸 Fotografa Etichetta & Lotto
+        </button>
+        <button class="btn btn-primary" onclick="openScanner('magazzino')" style="font-size:13px;">
+          📷 Scansiona Codice a Barre
+        </button>
+      </div>
+    </div>
+
+    <div class="card" id="materialFormCard">
+      <div class="card-title">Inserisci / Aggiungi Lotto & Marca a Materia Prima</div>
+      <label>Nome Prodotto *</label>
+      <input type="text" id="matName" placeholder="Es. Farina Tipo 00 Torta, Nocciolata IRCA..." />
+      <div class="row-2">
+        <div>
+          <label>Marca / Fornitore</label>
+          <input type="text" id="matBrand" placeholder="Es. Molino Pasini / Agrovo..." />
+        </div>
+        <div>
+          <label>Codice Articolo / EAN</label>
+          <input type="text" id="matCode" placeholder="Es. 8025566005155" style="font-family:monospace;" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div>
+          <label>Nuovo Lotto da Aggiungere *</label>
+          <input type="text" id="matLot" placeholder="Es. 310827..." style="font-family:monospace; font-weight:700; background:#f0fdf4;" />
+        </div>
+        <div>
+          <label>Scadenza (TMC)</label>
+          <input type="date" id="matExp" />
+        </div>
+      </div>
+      <label>Foto Etichetta / Confezione (salvata nel Cloud)</label>
+      <input type="file" id="matPhoto" accept="image/*" capture="environment" onchange="previewPhoto(this)" />
+      <img id="matPhotoPreview" style="max-width:100%; max-height:160px; border-radius:8px; display:none; margin-bottom:8px; border:1px solid var(--border);" />
+      <button class="btn btn-success" onclick="saveMaterialLot()">✅ Aggiungi Lotto al Magazzino Attivo</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Lotti Attivi in Magazzino (<span id="matCountBadge">0</span>)</div>
+      <p style="font-size:11px; color:var(--muted); margin-top:0;">
+        Premi <strong>🗑️ Esaurito</strong> accanto a un lotto finito per toglierlo dal magazzino attivo: rimarrà comunque salvato nell'<strong>Archivio Storico Lotti</strong> qui sotto per i controlli ASL.
+      </p>
+      <label for="searchMatInput">Cerca nel magazzino</label>
+      <input type="search" id="searchMatInput" placeholder="Prodotto, marca, fornitore, codice o lotto..." oninput="renderMaterialsTable()" autocomplete="off" />
+      <div id="materialsAlerts"></div>
+      <div id="materialsList" class="materials-list"></div>
+    </div>
+
+    <div class="card" style="background:#f8fafc;">
+      <div class="card-title">
+        <span>🗄️ Archivio Lotti Esauriti (Conservati per Controlli ASL)</span>
+        <span style="font-size:11px; color:var(--muted);" id="archivedLotsCount">0 archiviati</span>
+      </div>
+      <div id="archivedLotsList" style="max-height:220px; overflow-y:auto;"></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: RICETTE -->
+  <section id="tab-ricette" class="hidden">
+    <div class="card">
+      <div class="card-title">Crea Nuova Ricetta (Materie Prime + Semilavorati Interni)</div>
+      <p style="font-size:12px; color:var(--muted); margin-top:0;">
+        Puoi selezionare sia le materie prime del magazzino sia i <strong>semilavorati interni già prodotti</strong> (es. Crema Pasticcera, Pasta Frolla, Pan di Spagna).
+      </p>
+      <label>Nome Prodotto / Ricetta</label>
+      <input type="text" id="newRecipeName" placeholder="Es. Pasticcini Crema e Amarena" />
+      <input type="text" id="filterRecipeMatInput" placeholder="Filtra ingredienti o semilavorati..." oninput="renderRecipeCheckboxes()" />
+      <div id="recipeBuilderCheckboxes" style="max-height:260px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:8px; margin-bottom:10px;"></div>
+      <button class="btn btn-primary" onclick="createNewRecipe()">➕ Salva Nuova Ricetta nel Cloud</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Tutte le Ricette del Laboratorio (<span id="recipeCountBadge">0</span>)</div>
+      <label for="searchRecipeInput">Cerca ricetta</label>
+      <input type="search" id="searchRecipeInput" placeholder="Scrivi il nome della ricetta..." oninput="renderRecipesList()" autocomplete="off" />
+      <div id="recipesList"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: REGISTRO ASL -->
+  <section id="tab-storico" class="hidden">
+    <div class="card" style="border:2px solid #0369a1; background:#f0f9ff;">
+      <div class="card-title" style="color:#075985;">📅 Report Riepilogativo Mensile & Annuale (Controlli & Altra Sede)</div>
+      <p style="font-size:12px; color:#0c4a6e; margin-top:0;">
+        Genera in un clic un <strong>report completo in PDF</strong> o in <strong>Excel (.CSV)</strong> con tutte le produzioni, gli operatori e i lotti utilizzati nel mese o nell'intero anno selezionato.
+      </p>
+      <div class="row-2">
+        <div>
+          <label>Seleziona Mese</label>
+          <input type="month" id="reportMonthInput" style="margin-bottom:8px;" />
+        </div>
+        <div>
+          <label>Anno di Riferimento</label>
+          <select id="reportYearSelect" style="margin-bottom:8px;"></select>
+        </div>
+      </div>
+      <div class="row-2" style="margin-bottom:8px;">
+        <button class="btn btn-blue" onclick="generatePeriodReportPDF('month')" style="font-size:13px;">
+          📄 Scarica Report Mensile (PDF)
+        </button>
+        <button class="btn btn-primary" onclick="generatePeriodReportPDF('year')" style="font-size:13px;">
+          📚 Scarica Report Annuale (PDF)
+        </button>
+      </div>
+      <button class="btn btn-success" onclick="exportIncrementalCSV()" style="margin-bottom:8px; font-size:13px;">
+        📊 Scarica Registro Completo Lotti (.CSV / Excel)
+      </button>
+      <div class="row-2">
+        <button class="btn btn-outline btn-sm" style="width:100%;" onclick="exportBackupJSON()">📤 Backup Completo (.JSON)</button>
+        <button class="btn btn-outline btn-sm" style="width:100%;" onclick="forceRefreshApp()">🔄 Sincronizza Ora da Cloud</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Produzioni Registrate (Ristampa PDF, Scarica PDF & Etichette)</div>
+      <input type="text" id="searchLotInput" placeholder="Cerca per lotto materia prima, lotto finale, prodotto o operatore..." oninput="renderHistory()" />
+      <div id="historyList"></div>
+    </div>
+
+    <div class="card" style="border:2px solid #7c3aed; background:#f5f3ff;">
+      <div class="card-title" style="color:#5b21b6;">🎬 Formazione Operatori & Video Guida Interattiva</div>
+      <button class="btn btn-purple" onclick="openVideoTour()">▶️ Avvia Video Guida Interattiva (6 Passi)</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🕒 Storico Attività Operatori (Audit Log Cloud)</div>
+      <div id="auditLogList" style="max-height:260px; overflow-y:auto;"></div>
+    </div>
+  </section>
+</main>
+
+<!-- MODALS -->
+<div id="ddtModal" class="hidden">
+  <div class="card" style="max-width:560px; width:100%; margin:0 auto; max-height:90vh; overflow-y:auto;">
+    <div class="card-title">
+      <span>📄 Carico Merce da DDT Fornitore</span>
+      <button class="btn btn-danger btn-sm" onclick="closeDdtModal()">Chiudi ✕</button>
+    </div>
+    <div id="ddtProgressBox" class="hidden" style="background:#f0f9ff; border:1px solid #7dd3fc; border-radius:10px; padding:12px; text-align:center; margin-bottom:10px;">
+      <div style="font-weight:700; color:#0369a1; font-size:14px;" id="ddtProgressTitle">⏳ Lettura foto DDT in corso...</div>
+      <div style="font-size:12px; color:#0c4a6e; margin-top:4px;" id="ddtProgressSub">Estrazione automatica di fornitore, articoli e lotti</div>
+    </div>
+    <div id="ddtReviewSection" class="hidden">
+      <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+        <img id="ddtPreviewThumb" style="width:68px; height:68px; object-fit:cover; border-radius:8px; border:1px solid var(--border);" />
+        <div style="flex:1;">
+          <label style="margin-bottom:2px;">Fornitore rilevato / Documento</label>
+          <input type="text" id="ddtSupplierInput" placeholder="Es. Agrovo, Saima, Molino Pasini..." style="margin:0; font-weight:700;" />
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <strong style="font-size:13px;">Prodotti estratti dalla DDT (<span id="ddtItemsCount">0</span>)</strong>
+        <button class="btn btn-outline btn-sm" onclick="addEmptyDdtRow()">+ Aggiungi Riga</button>
+      </div>
+      <div id="ddtItemsContainer" style="max-height:44vh; overflow-y:auto; margin-bottom:10px;"></div>
+      <details style="margin-bottom:10px; font-size:11px; color:var(--muted);">
+        <summary style="cursor:pointer; font-weight:600;">🔍 Mostra testo grezzo letto dalla foto (OCR)</summary>
+        <pre id="ddtRawOcrText" style="white-space:pre-wrap; background:#f1f5f9; padding:8px; border-radius:6px; max-height:110px; overflow-y:auto; font-size:10px; margin-top:4px;"></pre>
+      </details>
+      <button class="btn btn-success" onclick="confirmImportDdtItems()" style="font-size:14px;">✅ Carica Tutti i Prodotti nel Magazzino</button>
+    </div>
+  </div>
+</div>
+
+<div id="videoTourModal" class="hidden">
+  <div class="card" style="max-width:480px; width:100%; margin:0 auto;">
+    <div class="card-title">
+      <span>🎬 Guida Interattiva Dolce Follia</span>
+      <button class="btn btn-danger btn-sm" onclick="closeVideoTour()">Chiudi ✕</button>
+    </div>
+    <div id="tourSlideContainer"></div>
+    <div class="tour-dots" id="tourDots"></div>
+    <div class="row-2" style="margin-top:8px;">
+      <button class="btn btn-outline" id="tourPrevBtn" onclick="stepVideoTour(-1)">← Indietro</button>
+      <button class="btn btn-purple" id="tourNextBtn" onclick="stepVideoTour(1)">Avanti →</button>
+    </div>
+  </div>
+</div>
+
+<div id="semiModal" class="hidden">
+  <div class="card" style="max-width:480px; width:100%; margin:0 auto; max-height:85vh; overflow-y:auto;">
+    <div class="card-title">
+      <span>🍰 Richiama Lotto Semilavorato Interno</span>
+      <button class="btn btn-danger btn-sm" onclick="closeSemiModal()">✕</button>
+    </div>
+    <input type="text" id="searchSemiInput" placeholder="Cerca crema, frolla, pan di spagna o lotto..." oninput="renderSemiList()" />
+    <div id="semiListContainer" style="max-height:46vh; overflow-y:auto; margin-bottom:10px;"></div>
+    <hr style="border:none; border-top:1px solid var(--border); margin:10px 0;" />
+    <label>Oppure inserisci manualmente un semilavorato interno</label>
+    <div class="row-2">
+      <input type="text" id="manualSemiName" placeholder="Es. Crema Pasticcera" />
+      <input type="text" id="manualSemiLot" placeholder="Lotto es. 101226" style="font-family:monospace; font-weight:700;" />
+    </div>
+    <button class="btn btn-purple" onclick="confirmManualSemi()">➕ Aggiungi Semilavorato Manuale</button>
+  </div>
+</div>
+
+<div id="addIngModal" class="hidden">
+  <div class="card" style="max-width:480px; width:100%; margin:0 auto;">
+    <div class="card-title">
+      <span>Aggiungi Materia Prima alla Scheda</span>
+      <button class="btn btn-danger btn-sm" onclick="closeAddIngModal()">✕</button>
+    </div>
+    <label>Scegli dal catalogo esistente</label>
+    <input type="text" id="filterQuickAddMat" placeholder="Filtra prodotto o marca..." oninput="filterQuickAddSelect()" />
+    <select id="quickAddMatSelect"></select>
+    <button class="btn btn-primary" onclick="confirmAddExistingIng()" style="margin-bottom:12px;">➕ Aggiungi Selezionato</button>
+    <hr style="border:none; border-top:1px solid var(--border); margin:10px 0;" />
+    <label>Oppure crea e aggiungi un nuovo ingrediente al volo</label>
+    <input type="text" id="quickNewMatName" placeholder="Nome nuovo ingrediente..." />
+    <div class="row-2">
+      <input type="text" id="quickNewMatBrand" placeholder="Marca / Fornitore (opz.)" />
+      <input type="text" id="quickNewMatLot" placeholder="Lotto Effettivo..." style="font-family:monospace;" />
+    </div>
+    <button class="btn btn-success" onclick="confirmAddNewIng()">✅ Crea & Aggiungi alla Scheda</button>
+  </div>
+</div>
+
+<div id="linkBarcodeModal" class="hidden">
+  <div class="card" style="max-width:460px; width:100%; margin:0 auto;">
+    <div class="card-title">
+      <span>🔗 Associa Codice a Barre al Lotto Effettivo</span>
+      <button class="btn btn-danger btn-sm" onclick="closeLinkBarcodeModal()">✕</button>
+    </div>
+    <p style="font-size:12px; color:var(--muted); margin-top:0;">
+      Codice scansionato: <strong id="scannedEanDisplay" style="font-family:monospace; color:var(--primary);"></strong>.
+      Inserisci il <strong>Lotto Effettivo</strong> stampato sulla confezione:
+    </p>
+    <label>Prodotto</label>
+    <input type="text" id="linkMatName" readonly style="background:#f1f5f9; font-weight:700;" />
+    <div class="row-2">
+      <div>
+        <label>Lotto Effettivo Reale *</label>
+        <input type="text" id="linkRealLot" placeholder="Es. 29926GN" style="font-family:monospace; font-weight:700; background:#fffbeb;" />
+      </div>
+      <div>
+        <label>Scadenza (TMC)</label>
+        <input type="date" id="linkRealExp" />
+      </div>
+    </div>
+    <button class="btn btn-success" onclick="confirmLinkBarcodeLot()">✅ Salva Collegamento & Usa Lotto</button>
+  </div>
+</div>
+
+<div id="labelPreviewModal" class="hidden">
+  <div class="card" style="max-width:440px; width:100%; margin:0 auto;">
+    <div class="card-title">
+      <span>🏷️ Etichetta Adesiva Lotto (62 × 29 mm)</span>
+      <button class="btn btn-danger btn-sm" onclick="closeLabelPreview()">✕</button>
+    </div>
+    <div id="labelModalContent"></div>
+    <div class="row-2" style="margin-top:12px;">
+      <button class="btn btn-dark" onclick="executePrintLabel()">🖨️ Stampa Etichetta</button>
+      <button class="btn btn-outline" onclick="closeLabelPreview()">Chiudi</button>
+    </div>
+  </div>
+</div>
+
+<div id="cameraModal" class="hidden">
+  <div style="display:flex; justify-content:space-between; align-items:center;">
+    <div>
+      <strong>📷 Scanner Codici a Barre</strong>
+      <div style="font-size:11px; color:#cbd5e1;">Inquadra il codice EAN o GS1-128 sul cartone</div>
+    </div>
+    <button class="btn btn-danger btn-sm" onclick="closeScanner()">Chiudi ✕</button>
+  </div>
+  <div class="scanner-viewport">
+    <video id="cameraVideo" autoplay playsinline muted></video>
+    <div class="scan-guide-line"></div>
+  </div>
+  <div style="text-align:center;">
+    <div id="scanStatus" style="font-size:13px; color:#fde68a; margin-bottom:10px;">Avvio fotocamera posteriore...</div>
+    <button class="btn btn-outline btn-sm" style="background:#1e293b; color:#fff; border-color:#94a3b8;" onclick="document.getElementById('barcodePhotoInput').click()">
+      📸 Scatta Foto al Codice a Barre (Alternativa)
+    </button>
+    <input type="file" id="barcodePhotoInput" accept="image/*" capture="environment" class="hidden" onchange="decodeBarcodeFromPhoto(this)" />
+  </div>
+</div>
+
+<div id="pdfRenderStaging"></div>
+<div id="printSheet"></div>
+<div id="printLabelSheet"></div>
+
+<div id="appToast" class="app-toast hidden" role="status" aria-live="polite"></div>
+
+<nav>
+  <button class="active" onclick="switchTab('tab-prod', this)"><span class="ico">📋</span>Produzione</button>
+  <button onclick="switchTab('tab-lotti', this)"><span class="ico">📦</span>Lotti Ingresso</button>
+  <button onclick="switchTab('tab-ricette', this)"><span class="ico">🍰</span>Ricette</button>
+  <button onclick="switchTab('tab-storico', this)"><span class="ico">📊</span>Registro ASL</button>
+</nav>
+
+<script src="./data.js?v=20"></script>
+<script src="./app.js?v=20"></script>
+</body>
+</html>
