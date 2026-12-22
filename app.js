@@ -1297,6 +1297,7 @@ async function processDdtPhoto(input) {
     document.getElementById("ddtPreviewThumb").src = e.target.result;
     try {
       const worker = await Tesseract.createWorker("ita");
+      await worker.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1" });
       const ret = await worker.recognize(e.target.result);
       await worker.terminate();
       const text = ret.data.text || "";
@@ -1342,33 +1343,43 @@ function parseDdtText(text) {
   const noiseRegex = /\b(P\.?\s*IVA|PARTITA\s*IVA|CODICE\s*FISCALE|C\.F\.|IBAN|BANCA|TEL\.|FAX|EMAIL|PEC|VIA\s|PIAZZA\s|CAP\s*\d{5}|DESTINAZIONE|MITTENTE|PAGAMENTO|COLLI|PESO\s*LORDO)\b/i;
 
   const extracted = [];
-  bodyLines.forEach(line => {
+  const lotRe = /(?:LOTTO|LOT\.?|BATCH|PARTITA|L\.|L\s*[:\-])\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,19})/i;
+  const expRe = /(?:SCAD\.?|SCADENZA|EXP\.?|DA\s*CONSUMARSI\s*ENTRO(?:\s*IL)?|TMC)?\s*[:\-]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}|\d{1,2}[\/\-]\d{4})/i;
+  const codeRe = /\b(YF[0-9A-Z\.]{4,}|80\d{11}|[A-Z]{2,6}[\s\.\-]?\d{2,6}|\d{8,13})\b/i;
+  const cleanName = (line, lotM, expM, codeM) => line
+    .replace(lotM ? lotM[0] : "", "").replace(expM ? expM[0] : "", "").replace(codeM ? codeM[0] : "", "")
+    .replace(/\b(DESCRIZIONE|ARTICOLO|LOTTO|SCADENZA|SCAD\.?|QUANTIT[AÀ]|Q\.?TA|UM|COLLI)\b/gi, "")
+    .replace(/\b(KG|PZ|CT|LT|GR|NR|CF|P\.Z\.)\b/gi, "")
+    .replace(/\b\d+[.,]\d{2,3}\b/g, "").replace(/[|_]{2,}/g, " ")
+    .replace(/\s{2,}/g, " ").replace(/^[\s\-\:\.]+|[\s\-\:\.]+$/g, "").trim();
+  const normExp = raw => {
+    if (!raw) return "";
+    const m = raw.replace(/\./g, "/").replace(/-/g, "/").match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+    if (!m) return raw;
+    if (!m[3]) return `${m[1].padStart(2,"0")}/${m[2]}`;
+    const y = m[3].length === 2 ? "20" + m[3] : m[3];
+    return `${m[1].padStart(2,"0")}/${m[2].padStart(2,"0")}/${y}`;
+  };
+  let pendingName = "";
+  bodyLines.forEach((line, i) => {
     if (noiseRegex.test(line)) return;
-    if (/^[\d\s.,€\/\-]+$/.test(line)) return;
-
-    const lotMatch = line.match(/(?:LOTTO|LOT\.?|L\.|PARTITA)\s*[:\-]?\s*([A-Z0-9\-\/]{3,20})/i);
-    const expMatch = line.match(/(\d{2}[\/\-]\d{2}[\/\-]\d{2,4})/);
-    const codeMatch = line.match(/\b(YF[0-9A-Z\.]{4,}|80\d{11}|[A-Z]{2,5}\d{3,6}|\d{8,13})\b/i);
-
-    if (lotMatch || codeMatch) {
-      let cleanName = line
-        .replace(lotMatch ? lotMatch[0] : "", "")
-        .replace(expMatch ? expMatch[0] : "", "")
-        .replace(codeMatch ? codeMatch[0] : "", "")
-        .replace(/\b(KG|PZ|CT|LT|GR|NR|CF)\b/gi, "")
-        .replace(/\b\d+[.,]\d{2,3}\b/g, "")
-        .replace(/\s{2,}/g, " ")
-        .trim();
-
-      if (cleanName.length >= 3) {
-        extracted.push({
-          name: cleanName.slice(0, 60),
-          brand: detectedSupplier,
-          code: codeMatch ? codeMatch[1] : "",
-          lot: lotMatch ? lotMatch[1] : "",
-          exp: expMatch ? expMatch[1] : ""
-        });
+    const next = bodyLines[i + 1] || "";
+    const lotM = line.match(lotRe) || next.match(lotRe);
+    const expM = line.match(expRe) || next.match(expRe);
+    const codeM = line.match(codeRe);
+    const nameHere = cleanName(line, line.match(lotRe), line.match(expRe), codeM);
+    const hasLetters = /[A-Za-zÀ-ÿ]{3,}/.test(nameHere);
+    if ((lotM || codeM) && (hasLetters || pendingName)) {
+      const name = hasLetters && nameHere.length >= 3 ? nameHere : pendingName;
+      if (name && name.length >= 3 && !extracted.some(e => e.name === name.slice(0,60) && e.lot === (lotM ? lotM[1] : ""))) {
+        extracted.push({ name: name.slice(0, 60), brand: detectedSupplier,
+          code: codeM ? codeM[1].replace(/\s/g,"") : "",
+          lot: lotM ? lotM[1].replace(/[\.]$/,"") : "",
+          exp: normExp(expM ? expM[1] : "") });
       }
+      pendingName = "";
+    } else if (hasLetters && nameHere.length >= 4 && !/^\d/.test(nameHere)) {
+      pendingName = nameHere.slice(0, 60);
     }
   });
 
@@ -1385,14 +1396,14 @@ function renderDdtReviewRows() {
         <strong style="font-size:12px; color:#0369a1;">Riga #${idx + 1}</strong>
         <button class="btn btn-danger btn-sm" style="padding:2px 6px; font-size:10px;" onclick="removeDdtRow(${idx})">✕ Rimuovi</button>
       </div>
-      <input type="text" placeholder="Nome Prodotto *" value="${escapeHtml(item.name)}" onchange="ddtParsedItems[${idx}].name=this.value" />
+      <input type="text" placeholder="Nome Prodotto *" style="${item.name ? "" : "border:2px solid #f59e0b;background:#fffbeb;"}" value="${escapeHtml(item.name)}" onchange="ddtParsedItems[${idx}].name=this.value" />
       <div class="row-2">
         <input type="text" placeholder="Marca / Fornitore" value="${escapeHtml(item.brand)}" onchange="ddtParsedItems[${idx}].brand=this.value" />
         <input type="text" placeholder="Codice Articolo / EAN" value="${escapeHtml(item.code)}" style="font-family:monospace;" onchange="ddtParsedItems[${idx}].code=this.value" />
       </div>
       <div class="row-2">
-        <input type="text" placeholder="Lotto *" value="${escapeHtml(item.lot)}" style="font-family:monospace; font-weight:700; background:#f0fdf4;" onchange="ddtParsedItems[${idx}].lot=this.value" />
-        <input type="text" placeholder="Scadenza (es. 31/12/2027)" value="${escapeHtml(item.exp)}" onchange="ddtParsedItems[${idx}].exp=this.value" />
+        <input type="text" placeholder="Lotto *" value="${escapeHtml(item.lot)}" style="font-family:monospace; font-weight:700; background:${item.lot ? "#f0fdf4" : "#fffbeb"};${item.lot ? "" : "border:2px solid #f59e0b;"}" onchange="ddtParsedItems[${idx}].lot=this.value" />
+        <input type="text" placeholder="Scadenza (es. 31/12/2027)" style="${item.exp ? "" : "border:2px solid #f59e0b;background:#fffbeb;"}" value="${escapeHtml(item.exp)}" onchange="ddtParsedItems[${idx}].exp=this.value" />
       </div>
     </div>
   `).join("");
@@ -1484,7 +1495,7 @@ async function openScanner(target, rowIndex = null) {
   document.getElementById("cameraModal").classList.remove("hidden");
   document.getElementById("scanStatus").textContent = "Avvio fotocamera posteriore...";
   try {
-    codeReader = new ZXing.BrowserMultiFormatReader();
+    const hints = new Map(); hints.set(ZXing.DecodeHintType.TRY_HARDER, true); codeReader = new ZXing.BrowserMultiFormatReader(hints);
     const devices = await codeReader.listVideoInputDevices();
     const backCam = devices.find(d => /back|rear|environment/i.test(d.label)) || devices[devices.length - 1];
     const deviceId = backCam ? backCam.deviceId : undefined;
@@ -1515,12 +1526,31 @@ function decodeBarcodeFromPhoto(input) {
   const img = new Image();
   img.onload = async () => {
     try {
-      const reader = new ZXing.BrowserMultiFormatReader();
+      const hints = new Map(); hints.set(ZXing.DecodeHintType.TRY_HARDER, true); const reader = new ZXing.BrowserMultiFormatReader(hints);
       const res = await reader.decodeFromImageElement(img);
       closeScanner();
       handleScannedBarcode(res.getText());
     } catch (e) {
-      alert("⚠️ Codice a barre non leggibile nella foto. Riprova avvicinando meglio l'etichetta.");
+      try {
+        const worker = await Tesseract.createWorker("ita");
+        const ret = await worker.recognize(url);
+        await worker.terminate();
+        const t = ret.data.text || "";
+        const lotM = t.match(/(?:LOTTO|LOT\.?|BATCH|L\.|L\s*[:\-])\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,19})/i);
+        const expM = t.match(/(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/);
+        closeScanner();
+        if (scanTargetContext && scanTargetContext.target === "magazzino") {
+          if (lotM) document.getElementById("matLot").value = lotM[1];
+          if (expM) { const d = parseExpiryDate(expM[1].replace(/\./g,"/")); if (d) document.getElementById("matExp").value = d.toISOString().slice(0,10); }
+          alert("📷 Codice non leggibile, ma ho letto l'etichetta: controlla lotto e scadenza inseriti, manca solo il nome se vuoto.");
+        } else if (scanTargetContext && scanTargetContext.target === "row") {
+          const row = currentRecipeRows[scanTargetContext.rowIndex];
+          if (row) { if (lotM) row.lot = lotM[1]; if (expM) row.exp = expM[1].replace(/\./g,"/"); renderProdIngredients(); }
+          alert("📷 Codice non leggibile, ma ho letto l'etichetta: lotto e scadenza inseriti nella riga, controllali.");
+        }
+      } catch (e2) {
+        alert("⚠️ Né codice né etichetta leggibili nella foto. Riprova più vicino e con più luce.");
+      }
     }
     URL.revokeObjectURL(url);
   };
@@ -1532,6 +1562,11 @@ async function handleScannedBarcode(rawCode) {
   const parsed = parseBarcodeGS1(rawCode);
   if (scanTargetContext && scanTargetContext.target === "magazzino") {
     document.getElementById("matCode").value = parsed.code;
+    const known = state.materials.find(m => m.id === (state.barcodeMap || {})[parsed.code]) || state.materials.find(m => cleanDisplayText(m.code) === parsed.code);
+    if (known) {
+      document.getElementById("matName").value = cleanDisplayText(known.name);
+      document.getElementById("matBrand").value = cleanDisplayText(known.brand, "");
+    }
     if (parsed.extractedLot) document.getElementById("matLot").value = parsed.extractedLot;
     if (parsed.extractedExp) document.getElementById("matExp").value = parsed.extractedExp;
     return;
@@ -1947,7 +1982,7 @@ async function downloadBatchAsPDF(batch) {
   if (appWrapper) appWrapper.style.display = "none";
 
   staging.innerHTML = buildHaccpSheetHTML(batch);
-  staging.style.cssText = "display:block; position:relative; width:770px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
+  staging.style.cssText = "display:block; position:absolute; left:0; top:0; z-index:9999; width:770px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
 
   await new Promise(r => requestAnimationFrame(() => setTimeout(r, 350)));
 
@@ -2182,7 +2217,7 @@ async function generatePeriodReportPDF(mode) {
       </table>
     </div>
   `;
-  staging.style.cssText = "display:block; position:relative; width:1080px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
+  staging.style.cssText = "display:block; position:absolute; left:0; top:0; z-index:9999; width:1080px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
 
   await new Promise(r => requestAnimationFrame(() => setTimeout(r, 350)));
 
