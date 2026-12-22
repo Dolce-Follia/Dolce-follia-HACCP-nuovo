@@ -1969,52 +1969,40 @@ async function saveAndDownloadDirectPDF() {
 }
 
 async function downloadBatchAsPDF(batch) {
-  const staging = document.getElementById("pdfRenderStaging");
-  const appWrapper = document.querySelector("main") || document.getElementById("tab-prod").parentElement;
-  const headerEl = document.querySelector("header");
-  const navEl = document.querySelector("nav");
-
-  const prevScrollY = window.scrollY;
-  window.scrollTo(0, 0);
-
-  if (headerEl) headerEl.style.display = "none";
-  if (navEl) navEl.style.display = "none";
-  if (appWrapper) appWrapper.style.display = "none";
-
-  staging.innerHTML = buildHaccpSheetHTML(batch);
-  staging.style.cssText = "display:block; position:absolute; left:0; top:0; z-index:9999; width:770px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
-
-  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 350)));
-
-  const safeName = batch.recipeName.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const filename = `Lotto_${batch.finalLot}_${safeName}.pdf`;
-
-  try {
-    await html2pdf()
-      .set({
-        margin: [5, 5, 5, 5],
-        filename,
-        image: { type: "jpeg", quality: 0.98 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          backgroundColor: "#ffffff",
-          windowWidth: 800,
-          scrollX: 0,
-          scrollY: 0
-        },
-        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" }
-      })
-      .from(staging)
-      .save();
-  } finally {
-    staging.innerHTML = "";
-    staging.style.cssText = "display:none;";
-    if (headerEl) headerEl.style.display = "";
-    if (navEl) navEl.style.display = "";
-    if (appWrapper) appWrapper.style.display = "";
-    window.scrollTo(0, prevScrollY);
-  }
+  const JsPDFCtor = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+  if (!JsPDFCtor) { alert("Libreria PDF non caricata: ricarica la pagina e riprova."); return; }
+  const doc = new JsPDFCtor({ unit: "mm", format: "a4", orientation: "portrait" });
+  const W = 210, M = 12;
+  let y = 16;
+  const line = (t, size, bold, dy) => { doc.setFont("helvetica", bold ? "bold" : "normal"); doc.setFontSize(size); doc.text(String(t || ""), M, y); y += (dy || size * 0.55); };
+  line("DOLCE FOLLIA", 18, true, 8);
+  line("Laboratorio di Pasticceria Artigianale - Salerno", 10, false, 5);
+  line("Sistema Autocontrollo HACCP - MOD-TRACC-01", 9, false, 7);
+  line("SCHEDA DI RINTRACCIABILITA DI PRODUZIONE", 13, true, 8);
+  line("Prodotto: " + (batch.recipeName || "-"), 11, true, 6);
+  line("Operatore: " + (batch.operator || "-") + "    Data: " + formatDateIT(batch.prodDate) + "    Quantita: " + (batch.qty || "-"), 10, false, 6);
+  line("Scadenza/TMC: " + (batch.expDate ? formatDateIT(batch.expDate) : "Da etichetta / banco"), 10, false, 6);
+  line("LOTTO FINALE: " + (batch.finalLot || "-"), 14, true, 10);
+  const cols = [M, 82, 112, 150];
+  doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+  doc.text("Materia Prima", cols[0], y); doc.text("Codice", cols[1], y); doc.text("Lotto Ingresso", cols[2], y); doc.text("Scadenza", cols[3], y); y += 3;
+  doc.line(M, y, W - M, y); y += 6;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+  (batch.ingredients || []).forEach(ing => {
+    if (y > 272) { doc.addPage(); y = 16; }
+    const name = cleanDisplayText(ing.name) + (ing.brand ? " (" + cleanDisplayText(ing.brand) + ")" : "");
+    const wrapped = doc.splitTextToSize(name, 66);
+    doc.text(wrapped, cols[0], y);
+    doc.text(String(ing.code || "-"), cols[1], y);
+    doc.text(String(ing.lot || "-"), cols[2], y);
+    doc.text(String(ing.exp || "-"), cols[3], y);
+    y += Math.max(6, wrapped.length * 4.5);
+  });
+  y += 8;
+  line("Verifica Responsabile Produzione: " + (batch.operator || ""), 10, false, 7);
+  line("Firma Operatore: ___________________________", 10, false, 7);
+  const safeName = (batch.recipeName || "Prodotto").replace(/[^a-zA-Z0-9_-]/g, "_");
+  doc.save("Lotto_" + batch.finalLot + "_" + safeName + ".pdf");
 }
 
 function buildLabelHTML(batch, svgId) {
