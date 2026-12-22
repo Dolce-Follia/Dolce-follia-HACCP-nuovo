@@ -1969,8 +1969,11 @@ async function saveAndDownloadDirectPDF() {
 }
 
 async function downloadBatchAsPDF(batch) {
+  if (!(window.jspdf && window.jspdf.jsPDF)) {
+    await new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); }).catch(() => null);
+  }
   const JsPDFCtor = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
-  if (!JsPDFCtor) { alert("Libreria PDF non caricata: ricarica la pagina e riprova."); return; }
+  if (!JsPDFCtor) { alert("Libreria PDF non caricata: controlla la connessione e riprova."); return; }
   const doc = new JsPDFCtor({ unit: "mm", format: "a4", orientation: "portrait" });
   const W = 210, M = 12;
   let y = 16;
