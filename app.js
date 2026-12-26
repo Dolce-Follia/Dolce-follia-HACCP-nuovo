@@ -26,180 +26,6 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 
-/* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
-   Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
-   dashboard Supabase (Authentication > Users). La sessione resta salvata
-   sul telefono e si rinnova da sola con il refresh token. */
-const AUTH_SESSION_KEY = "df_haccp_session_v1";
-let authSession = null;
-try { authSession = JSON.parse(localStorage.getItem(AUTH_SESSION_KEY) || "null"); } catch (e) { authSession = null; }
-
-function saveAuthSession(session) {
-  authSession = session || null;
-  if (authSession) localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(authSession));
-  else localStorage.removeItem(AUTH_SESSION_KEY);
-  updateLogoutButton();
-}
-
-function normalizeAuthSession(data) {
-  if (!data || !data.access_token) return null;
-  return {
-    access_token: data.access_token,
-    refresh_token: data.refresh_token || "",
-    expires_at: data.expires_at || (Math.floor(Date.now() / 1000) + (data.expires_in || 3600)),
-    email: (data.user && data.user.email) || ""
-  };
-}
-
-async function authRequest(path, body, useToken) {
-  const headers = { "apikey": SUPABASE_ANON_KEY, "Content-Type": "application/json" };
-  if (useToken && authSession && authSession.access_token) {
-    headers["Authorization"] = `Bearer ${authSession.access_token}`;
-  }
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, {
-    method: "POST",
-    headers,
-    body: body ? JSON.stringify(body) : undefined
-  });
-  const text = await res.text();
-  let data = {};
-  try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
-  if (!res.ok) {
-    const msg = data.error_description || data.msg || data.message || data.error || `HTTP ${res.status}`;
-    throw new Error(msg);
-  }
-  return data;
-}
-
-async function getValidAccessToken() {
-  if (!authSession || !authSession.access_token) return null;
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (authSession.expires_at && authSession.expires_at > nowSec + 60) {
-    return authSession.access_token;
-  }
-  if (!authSession.refresh_token) { saveAuthSession(null); return null; }
-  try {
-    const data = await authRequest("token?grant_type=refresh_token", {
-      refresh_token: authSession.refresh_token
-    });
-    const renewed = normalizeAuthSession(data);
-    if (!renewed) throw new Error("Sessione non rinnovata");
-    if (!renewed.email) renewed.email = authSession.email || "";
-    saveAuthSession(renewed);
-    return renewed.access_token;
-  } catch (err) {
-    saveAuthSession(null);
-    return null;
-  }
-}
-
-function ensureLoginOverlay() {
-  let overlay = document.getElementById("loginOverlay");
-  if (overlay) return overlay;
-  overlay = document.createElement("div");
-  overlay.id = "loginOverlay";
-  overlay.style.cssText = "position:fixed;inset:0;z-index:9999;background:linear-gradient(160deg,#0f172a,#1e293b);display:flex;align-items:center;justify-content:center;padding:20px;";
-  overlay.innerHTML = `
-    <div style="background:#fff;border-radius:18px;padding:26px 22px;width:100%;max-width:380px;box-shadow:0 20px 50px rgba(0,0,0,.45);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-      <div style="font-size:34px;text-align:center;">🔐</div>
-      <h2 style="margin:8px 0 4px;text-align:center;font-size:20px;color:#0f172a;">Dolce Follia HACCP</h2>
-      <p style="margin:0 0 18px;text-align:center;color:#64748b;font-size:14px;">Accedi con l'email e la password del laboratorio</p>
-      <label style="display:block;font-size:13px;font-weight:700;color:#334155;margin-bottom:5px;">Email</label>
-      <input id="loginEmail" type="email" autocomplete="username" inputmode="email" placeholder="nome@esempio.it"
-        style="width:100%;box-sizing:border-box;padding:13px;border:1.5px solid #cbd5e1;border-radius:10px;font-size:16px;margin-bottom:13px;">
-      <label style="display:block;font-size:13px;font-weight:700;color:#334155;margin-bottom:5px;">Password</label>
-      <input id="loginPassword" type="password" autocomplete="current-password" placeholder="La tua password"
-        style="width:100%;box-sizing:border-box;padding:13px;border:1.5px solid #cbd5e1;border-radius:10px;font-size:16px;margin-bottom:8px;">
-      <div id="loginError" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:9px;padding:10px;font-size:13px;margin:8px 0;"></div>
-      <button id="loginButton" type="button"
-        style="width:100%;padding:15px;border:0;border-radius:11px;background:#b45309;color:#fff;font-size:17px;font-weight:800;margin-top:8px;">Accedi</button>
-      <p style="margin:14px 0 0;text-align:center;color:#94a3b8;font-size:12px;">Accesso riservato alla squadra del laboratorio.<br>Password dimenticata? Chiedi a Cristian.</p>
-    </div>`;
-  document.body.appendChild(overlay);
-  const doLogin = async () => {
-    const email = document.getElementById("loginEmail").value.trim();
-    const password = document.getElementById("loginPassword").value;
-    const errBox = document.getElementById("loginError");
-    const btn = document.getElementById("loginButton");
-    errBox.style.display = "none";
-    if (!email || !password) {
-      errBox.textContent = "Scrivi email e password.";
-      errBox.style.display = "block";
-      return;
-    }
-    btn.disabled = true;
-    btn.textContent = "Accesso in corso...";
-    try {
-      const data = await authRequest("token?grant_type=password", { email, password });
-      const session = normalizeAuthSession(data);
-      if (!session) throw new Error("Risposta di accesso non valida");
-      saveAuthSession(session);
-      hideLoginOverlay();
-      await loadStateFromCloud();
-      renderAll();
-      showToast("✅ Accesso riuscito");
-    } catch (err) {
-      const raw = String(err.message || err);
-      errBox.textContent = /invalid|credentials|grant/i.test(raw)
-        ? "Email o password non corretti. Controlla e riprova."
-        : "Accesso non riuscito: " + raw;
-      errBox.style.display = "block";
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Accedi";
-    }
-  };
-  overlay.querySelector("#loginButton").addEventListener("click", doLogin);
-  overlay.querySelector("#loginPassword").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") doLogin();
-  });
-  return overlay;
-}
-
-function showLoginOverlay(message) {
-  const overlay = ensureLoginOverlay();
-  overlay.style.display = "flex";
-  if (message) {
-    const errBox = document.getElementById("loginError");
-    errBox.textContent = message;
-    errBox.style.display = "block";
-  }
-  const emailInput = document.getElementById("loginEmail");
-  if (emailInput && authSession && authSession.email) emailInput.value = authSession.email;
-}
-
-function hideLoginOverlay() {
-  const overlay = document.getElementById("loginOverlay");
-  if (overlay) overlay.style.display = "none";
-}
-
-function updateLogoutButton() {
-  const btn = document.getElementById("logoutButton");
-  if (btn) btn.style.display = authSession ? "" : "none";
-}
-
-function ensureLogoutButton() {
-  if (document.getElementById("logoutButton")) { updateLogoutButton(); return; }
-  const badge = document.getElementById("currentOpBadge");
-  if (!badge || !badge.parentElement) return;
-  const btn = document.createElement("button");
-  btn.id = "logoutButton";
-  btn.type = "button";
-  btn.className = "btn btn-sm";
-  btn.style.cssText = "background:#7f1d1d;color:#fff;padding:6px 9px;";
-  btn.textContent = "Esci";
-  btn.title = "Esci dall'app";
-  btn.addEventListener("click", async () => {
-    if (!confirm("Vuoi uscire dall'app? Per rientrare serviranno email e password.")) return;
-    try { await authRequest("logout", null, true); } catch (e) {}
-    saveAuthSession(null);
-    showLoginOverlay();
-  });
-  badge.parentElement.appendChild(btn);
-  updateLogoutButton();
-}
-/* ================= FINE LOGIN SUPABASE ================= */
-
 const TOUR_STEPS = [
   {
     badge: "Passo 1 di 6 • Operatore & Ricetta",
@@ -592,12 +418,6 @@ function ensureBaselineCatalog() {
 }
 
 async function loadStateFromCloud() {
-  const accessToken = await getValidAccessToken();
-  if (!accessToken) {
-    setCloudBadge("offline", "🔐 Accedi");
-    showLoginOverlay();
-    return false;
-  }
   setCloudBadge("syncing", "☁️ Sincronizzo...");
   try {
     const res = await fetch(
@@ -607,7 +427,7 @@ async function loadStateFromCloud() {
         cache: "no-store",
         headers: {
           "apikey": SUPABASE_ANON_KEY,
-          "Authorization": `Bearer ${accessToken}`,
+          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
           "Cache-Control": "no-cache",
           "Pragma": "no-cache"
         }
@@ -646,12 +466,6 @@ async function loadStateFromCloud() {
     }
   } catch (err) {
     lastCloudError = err.message || String(err);
-    if (/HTTP 401|HTTP 403/.test(lastCloudError)) {
-      saveAuthSession(null);
-      setCloudBadge("offline", "🔐 Accedi");
-      showLoginOverlay("Sessione scaduta o accesso non autorizzato. Accedi di nuovo.");
-      return false;
-    }
     const cached = localStorage.getItem("df_haccp_cache_v1");
     if (cached) {
       try { state = JSON.parse(cached); } catch (e) {}
@@ -664,12 +478,6 @@ async function loadStateFromCloud() {
 async function saveStateToCloud(isInitial = false) {
   state.updatedAt = new Date().toISOString();
   localStorage.setItem("df_haccp_cache_v1", JSON.stringify(state));
-  const accessToken = await getValidAccessToken();
-  if (!accessToken) {
-    setCloudBadge("offline", "🔐 Accedi per salvare");
-    showLoginOverlay("Accedi per salvare i dati nel cloud.");
-    return false;
-  }
   setCloudBadge("syncing", "☁️ Salvataggio...");
   try {
     const payloadData = {
@@ -681,7 +489,7 @@ async function saveStateToCloud(isInitial = false) {
       method: "POST",
       headers: {
         "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${accessToken}`,
+        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates,return=minimal"
       },
@@ -699,12 +507,6 @@ async function saveStateToCloud(isInitial = false) {
     setCloudBadge("", isInitial ? "☁️ Cloud Attivo" : "☁️ Salvato nel Cloud");
   } catch (err) {
     lastCloudError = err.message || String(err);
-    if (/HTTP 401|HTTP 403/.test(lastCloudError)) {
-      saveAuthSession(null);
-      setCloudBadge("offline", "🔐 Accedi");
-      showLoginOverlay("Sessione scaduta o accesso non autorizzato. Accedi di nuovo: i dati restano salvati sul telefono.");
-      return false;
-    }
     setCloudBadge("offline", "⚠️ Errore Cloud (Tocca)");
   }
 }
@@ -1476,81 +1278,11 @@ function renderArchivedLots() {
 }
 
 function openDdtScanner() {
-  const input = document.getElementById("ddtPhotoInput");
-  // Foto oppure PDF del fornitore (es. Agrovo lo manda in PDF):
-  // senza capture, l'iPhone lascia scegliere anche dai File.
-  input.setAttribute("accept", "image/*,application/pdf");
-  input.removeAttribute("capture");
-  input.click();
-}
-
-async function extractPdfText(file) {
-  if (!window.pdfjsLib) {
-    await new Promise((resolve, reject) => {
-      const sc = document.createElement("script");
-      sc.src = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
-      sc.onload = resolve;
-      sc.onerror = () => reject(new Error("Libreria PDF non caricata (serve internet)"));
-      document.head.appendChild(sc);
-    });
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-      "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
-  }
-  const data = await file.arrayBuffer();
-  const pdf = await window.pdfjsLib.getDocument({ data }).promise;
-  const lines = [];
-  for (let p = 1; p <= pdf.numPages; p++) {
-    const page = await pdf.getPage(p);
-    const content = await page.getTextContent();
-    const rows = new Map();
-    for (const item of content.items) {
-      const y = Math.round(item.transform[5]);
-      const key = [...rows.keys()].find(k => Math.abs(k - y) <= 2);
-      const rowKey = key !== undefined ? key : y;
-      if (!rows.has(rowKey)) rows.set(rowKey, []);
-      rows.get(rowKey).push({ x: item.transform[4], str: item.str });
-    }
-    [...rows.entries()]
-      .sort((a, b) => b[0] - a[0])
-      .forEach(([, parts]) => {
-        lines.push(parts.sort((a, b) => a.x - b.x).map(part => part.str).join(" "));
-      });
-  }
-  return lines.join("\n");
+  document.getElementById("ddtPhotoInput").click();
 }
 
 function closeDdtModal() {
   document.getElementById("ddtModal").classList.add("hidden");
-}
-
-function preprocessDdtImage(dataUrl) {
-  // Ingrandisce e rende la foto in bianco/nero contrastato: l'OCR
-  // legge molto meglio le colonne piccole del DDT.
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxSide = 2600;
-        const scale = Math.min(maxSide / img.width, maxSide / img.height, 2);
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const d = imageData.data;
-        for (let i = 0; i < d.length; i += 4) {
-          let gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-          gray = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
-          d[i] = d[i + 1] = d[i + 2] = gray;
-        }
-        ctx.putImageData(imageData, 0, 0);
-        resolve(canvas.toDataURL("image/png"));
-      } catch (e) { resolve(dataUrl); }
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
 }
 
 async function processDdtPhoto(input) {
@@ -1560,30 +1292,13 @@ async function processDdtPhoto(input) {
   document.getElementById("ddtProgressBox").classList.remove("hidden");
   document.getElementById("ddtReviewSection").classList.add("hidden");
 
-  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name || "")) {
-    try {
-      const text = await extractPdfText(file);
-      document.getElementById("ddtRawOcrText").textContent = text;
-      parseDdtText(text);
-    } catch (err) {
-      document.getElementById("ddtRawOcrText").textContent = "Errore lettura PDF: " + err.message;
-      ddtParsedItems = [{ name: "", brand: "", code: "", lot: "", exp: "" }];
-      renderDdtReviewRows();
-    }
-    document.getElementById("ddtProgressBox").classList.add("hidden");
-    document.getElementById("ddtReviewSection").classList.remove("hidden");
-    input.value = "";
-    return;
-  }
-
   const reader = new FileReader();
   reader.onload = async e => {
     document.getElementById("ddtPreviewThumb").src = e.target.result;
     try {
       const worker = await Tesseract.createWorker("ita");
       await worker.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1" });
-      const preparedImage = await preprocessDdtImage(e.target.result);
-      const ret = await worker.recognize(preparedImage);
+      const ret = await worker.recognize(e.target.result);
       await worker.terminate();
       const text = ret.data.text || "";
       document.getElementById("ddtRawOcrText").textContent = text;
@@ -1601,297 +1316,79 @@ async function processDdtPhoto(input) {
 }
 
 function parseDdtText(text) {
-  /* Lettore DDT riscritto il 25/12/2026 sul DDT Saima vero di Cristian.
-     Prende SOLO: nome prodotto, fornitore, codice, lotto, scadenza.
-     Sul DDT Saima le colonne sono: COD. ARTICOLO | LOTTO E SCADENZA |
-     DESCRIZIONE | UM | QUANTITA' | PREZZO... quindi il lotto è il
-     codice subito prima della descrizione, senza la parola "Lotto",
-     e prezzi/quantità vanno tagliati via. */
   const allLines = text.split("\n").map(l => l.trim()).filter(Boolean);
   let detectedSupplier = "";
-  const knownSuppliers = ["SAIMA", "AGROVO", "PASINI", "IRCA", "FABBRI", "CESARIN", "ELENKA", "PURATOS", "GIUSO", "CORMAN", "BOIRON", "CHIAROLLA", "MAZZONI"];
-  for (const line of allLines.slice(0, 15)) {
+  const knownSuppliers = ["AGROVO", "SAIMA", "PASINI", "IRCA", "FABBRI", "CESARIN", "ELENKA", "PURATOS", "GIUSO", "CORMAN", "BOIRON", "CHIAROLLA", "MAZZONI"];
+  for (const line of allLines.slice(0, 12)) {
     const up = line.toUpperCase();
     const found = knownSuppliers.find(s => up.includes(s));
-    if (found) { detectedSupplier = found; break; }
-  }
-  if (!detectedSupplier) {
-    const companyM = text.match(/\b(AGROVO|SAIMA)\s+(ALIMENTARI|S\.?P\.?A\.?)/i);
-    if (companyM) detectedSupplier = companyM[1].toUpperCase();
+    if (found) {
+      detectedSupplier = found;
+      break;
+    }
   }
   document.getElementById("ddtSupplierInput").value = detectedSupplier;
 
   let startIdx = allLines.findIndex(l =>
-    /COD\.?\s*ARTICOLO|DESCRIZIONE\s+ARTICOLO|LOTTO\s+E\s+SCADENZA/i.test(l)
+    /\b(DESCRIZIONE|ARTICOLO|COD\.\s*ART|Q\.?TA|QUANTIT[AÀ]|UM)\b/i.test(l)
   );
   if (startIdx === -1) startIdx = 0; else startIdx += 1;
 
   let endIdx = allLines.findIndex((l, idx) =>
-    idx > startIdx && /INFORMAZIONI PER IL CLIENTE|TOTALE\s+(IMPONIBILE|DOCUMENTO)|CAUSALE|TRASPORTO E CARICO|FIRMA DESTINATARIO/i.test(l)
+    idx > startIdx && /\b(TOTALE|IMPONIBILE|IVA\s*\d|CAUSALE\s*TRASPORTO|ASPETTO\s*ESTERIORE|VETTORE|FIRMA\s*CONDUCENTE|SCADENZA\s*PAGAMENTO)\b/i.test(l)
   );
   if (endIdx === -1) endIdx = allLines.length;
 
-  const normExp = raw => {
-    if (!raw) return "";
-    const m = String(raw).replace(/\./g, "/").replace(/-/g, "/")
-      .match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
-    if (!m) return "";
-    const dd = m[1].padStart(2, "0"), mm = m[2].padStart(2, "0");
-    if (Number(dd) < 1 || Number(dd) > 31 || Number(mm) < 1 || Number(mm) > 12) return "";
-    if (!m[3]) return `${dd}/${mm}`;
-    const y = m[3].length === 2 ? "20" + m[3] : m[3];
-    return `${dd}/${mm}/${y}`;
-  };
-
-  const isLotToken = t =>
-    /^[A-Z0-9][A-Z0-9\-\/]{2,19}$/i.test(t) && /\d/.test(t) && !/^\d+[.,]\d+$/.test(t);
-  const isCodeWord = t => /^[A-Z][A-Z\.]{1,14}$/i.test(t);
-  const isCodeSuffix = t => /^([A-Z]\d{1,4}|\d{2,4})$/i.test(t);
-  const isDescStart = t => /[A-Za-zÀ-ÿ]{3,}/.test(t || "");
-
-  const cleanProductName = tokens => {
-    let toks = tokens.slice();
-    // Taglia le colonne finali: UM + quantità (es. "CT 1 x 1 34,689")
-    for (let i = 0; i < toks.length - 2; i++) {
-      if (/^(CT|KG|LT|CF)$/i.test(toks[i]) &&
-          /^\d+([.,]\d+)?$/.test(toks[i + 1]) &&
-          (/^[x×]$/i.test(toks[i + 2]) || /^\d+[.,]\d{2,3}$/.test(toks[i + 2]))) {
-        toks = toks.slice(0, i);
-        break;
-      }
-    }
-    // Via prezzi decimali e numeri isolati in coda
-    while (toks.length && /^(\d+[.,]\d{2,3}|\d+|[x×]|[%€$|]+)$/.test(toks[toks.length - 1])) {
-      // ma "DA KG 10" / "PZ 50" fanno parte del nome: fermati se prima c'è KG/PZ/GR/LT
-      const prev = toks[toks.length - 2] || "";
-      if (/^(KG|PZ|GR|LT|ML|CM|MM)$/i.test(prev)) break;
-      toks.pop();
-    }
-    return toks.join(" ")
-      .replace(/[|_]{1,}/g, " ")
-      .replace(/^[^A-Za-zÀ-ÿ0-9]+/, "")
-      .replace(/[\s\-–—:;]+$/, "")
-      .replace(/\s{2,}/g, " ")
-      .trim()
-      .slice(0, 80);
-  };
+  const bodyLines = allLines.slice(startIdx, endIdx);
+  const noiseRegex = /\b(P\.?\s*IVA|PARTITA\s*IVA|CODICE\s*FISCALE|C\.F\.|IBAN|BANCA|TEL\.|FAX|EMAIL|PEC|VIA\s|PIAZZA\s|CAP\s*\d{5}|DESTINAZIONE|MITTENTE|PAGAMENTO|COLLI|PESO\s*LORDO)\b/i;
 
   const extracted = [];
-  const seen = new Set();
-
-  for (const rawLine of allLines.slice(startIdx, endIdx)) {
-    // Separa "LOTTO-11/07/27" attaccati e toglie il # dei deteriorabili
-    const line = rawLine
-      .replace(/^#\s*/, "")
-      .replace(/(\S)\s*[-–—]\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/g, "$1 $2");
-    if (/^(COD\.|DESCRIZIONE|LOTTO E SCADENZA)/i.test(line)) continue;
-
-    const dateMatch = line.match(/\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})\b/);
-    const exp = normExp(dateMatch ? dateMatch[1] : "");
-
-    let tokens = line.split(/\s+/).filter(Boolean)
-      .filter(t => !(dateMatch && t === dateMatch[1]));
-
-    // Cerca la sequenza CODICE + LOTTO + DESCRIZIONE nella riga.
-    // Codice in due pezzi: "TEDESCO 002 33026 BABA'..."
-    // Codice in un pezzo:  "KOM1725 1002387415 LIEVITO..."
-    let found = null;
-    for (let i = 0; i < tokens.length - 2 && !found; i++) {
-      if (isCodeWord(tokens[i]) && isCodeSuffix(tokens[i + 1]) &&
-          isLotToken(tokens[i + 2]) && (isDescStart(tokens[i + 3]) || isDescStart(tokens[i + 4]))) {
-        found = {
-          code: `${tokens[i]} ${tokens[i + 1]}`.toUpperCase(),
-          lot: tokens[i + 2].toUpperCase(),
-          nameTokens: tokens.slice(i + 3)
-        };
-      } else if (/^[A-Z]{2,}\d{2,}$/i.test(tokens[i]) &&
-                 isLotToken(tokens[i + 1]) && (isDescStart(tokens[i + 2]) || isDescStart(tokens[i + 3]))) {
-        found = {
-          code: tokens[i].toUpperCase(),
-          lot: tokens[i + 1].toUpperCase(),
-          nameTokens: tokens.slice(i + 2)
-        };
+  const lotRe = /(?:LOTTO|LOT\.?|BATCH|PARTITA|L\.|L\s*[:\-])\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,19})/i;
+  const expRe = /(?:SCAD\.?|SCADENZA|EXP\.?|DA\s*CONSUMARSI\s*ENTRO(?:\s*IL)?|TMC)?\s*[:\-]?\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}|\d{1,2}[\/\-]\d{4})/i;
+  const codeRe = /\b(YF[0-9A-Z\.]{4,}|80\d{11}|[A-Z]{2,6}[\s\.\-]?\d{2,6}|\d{8,13})\b/i;
+  const cleanName = (line, lotM, expM, codeM) => line
+    .replace(lotM ? lotM[0] : "", "").replace(expM ? expM[0] : "", "").replace(codeM ? codeM[0] : "", "")
+    .replace(/\b(DESCRIZIONE|ARTICOLO|LOTTO|SCADENZA|SCAD\.?|QUANTIT[AÀ]|Q\.?TA|UM|COLLI)\b/gi, "")
+    .replace(/\b(KG|PZ|CT|LT|GR|NR|CF|P\.Z\.)\b/gi, "")
+    .replace(/\b\d+[.,]\d{2,3}\b/g, "").replace(/[|_]{2,}/g, " ")
+    .replace(/\s{2,}/g, " ").replace(/^[\s\-\:\.]+|[\s\-\:\.]+$/g, "").trim();
+  const normExp = raw => {
+    if (!raw) return "";
+    const m = raw.replace(/\./g, "/").replace(/-/g, "/").match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+    if (!m) return raw;
+    if (!m[3]) return `${m[1].padStart(2,"0")}/${m[2]}`;
+    const y = m[3].length === 2 ? "20" + m[3] : m[3];
+    return `${m[1].padStart(2,"0")}/${m[2].padStart(2,"0")}/${y}`;
+  };
+  let pendingName = "";
+  bodyLines.forEach((line, i) => {
+    if (noiseRegex.test(line)) return;
+    const next = bodyLines[i + 1] || "";
+    const lotM = line.match(lotRe) || next.match(lotRe);
+    const expM = line.match(expRe) || next.match(expRe);
+    const codeM = line.match(codeRe);
+    const nameHere = cleanName(line, line.match(lotRe), line.match(expRe), codeM);
+    const hasLetters = /[A-Za-zÀ-ÿ]{3,}/.test(nameHere);
+    if ((lotM || codeM) && (hasLetters || pendingName)) {
+      const name = hasLetters && nameHere.length >= 3 ? nameHere : pendingName;
+      if (name && name.length >= 3 && !extracted.some(e => e.name === name.slice(0,60) && e.lot === (lotM ? lotM[1] : ""))) {
+        extracted.push({ name: name.slice(0, 60), brand: detectedSupplier,
+          code: codeM ? codeM[1].replace(/\s/g,"") : "",
+          lot: lotM ? lotM[1].replace(/[\.]$/,"") : "",
+          exp: normExp(expM ? expM[1] : "") });
       }
+      pendingName = "";
+    } else if (hasLetters && nameHere.length >= 4 && !/^\d/.test(nameHere)) {
+      pendingName = nameHere.slice(0, 60);
     }
+  });
 
-    if (!found) {
-      // Ripiego generico per altri fornitori: "LOTTO: xxx SCAD: gg/mm/aaaa"
-      const lotM = line.match(/(?:LOTTO|LOT\.?|BATCH|PARTITA)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,19})/i);
-      if (!lotM) continue;
-      const name = cleanProductName(
-        line.replace(lotM[0], "").replace(dateMatch ? dateMatch[0] : "", "")
-          .split(/\s+/).filter(Boolean)
-      );
-      if (!name || name.length < 3) continue;
-      found = { code: "", lot: lotM[1].toUpperCase(), nameTokens: name.split(" ") };
-    }
-
-    const name = cleanProductName(found.nameTokens);
-    if (!name || name.length < 3) continue;
-    const key = `${found.code}|${found.lot}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    extracted.push({
-      name,
-      brand: detectedSupplier,
-      code: found.code,
-      lot: found.lot,
-      exp
-    });
-  }
-
-  /* Profilo AGROVO (dal PDF vero mandato da Cristian il 25/12/2026):
-     ARTICOLO (codice YF...) | DESCRIZIONE con "Lotto: xxx" in fondo
-     o sulla riga sotto | UM | QUANTITA' | PREZZO.
-     Sul documento Agrovo la scadenza NON è stampata: resta gialla
-     da compilare dall'etichetta, non va inventata. */
-  if (detectedSupplier === "AGROVO" || /\bYF\d{6}/.test(text)) {
-    const agrovo = [];
-    const bodyA = allLines;
-    for (let li = 0; li < bodyA.length; li++) {
-      const lineA = bodyA[li];
-      const codeM = lineA.match(/\b(YF[0-9A-Z]+(?:\.[0-9A-Z]+)*)\b/i);
-      if (!codeM) continue;
-      let rest = lineA.slice(lineA.indexOf(codeM[1]) + codeM[1].length).trim();
-      // Lotto in fondo alla descrizione o sulla riga sotto
-      let lotA = "";
-      const lotM = rest.match(/Lotto:\s*([A-Z0-9\-\/]+)/i);
-      if (lotM) {
-        lotA = lotM[1].toUpperCase();
-        rest = rest.replace(lotM[0], "").trim();
-      } else {
-        const nextA = (bodyA[li + 1] || "").trim();
-        const nextLotM = nextA.match(/^Lotto:\s*([A-Z0-9\-\/]+)$/i);
-        if (nextLotM) { lotA = nextLotM[1].toUpperCase(); li++; }
-      }
-      // Taglia UM + quantità + prezzo in coda
-      rest = rest.replace(/\s+(CT|PZ|LT|KG|CF)\s+\d+,\d+.*$/i, "").trim();
-      rest = rest.replace(/\s+\d+,\d+\s+\d+,\d+.*$/, "").trim();
-      // Descrizione ripetuta due volte (succede su Agrovo): tienine una
-      const half = Math.floor(rest.length / 2);
-      if (rest.length > 10 && rest.slice(0, half).trim() === rest.slice(half).trim()) {
-        rest = rest.slice(0, half).trim();
-      }
-      const nameA = cleanProductName(rest.split(/\s+/).filter(Boolean));
-      if (!nameA || nameA.length < 3) continue;
-      if (/CONTRIBUTO CONAI/i.test(nameA)) continue;
-      agrovo.push({
-        name: nameA,
-        brand: "AGROVO",
-        code: codeM[1].toUpperCase(),
-        lot: lotA,
-        exp: ""
-      });
-    }
-    if (agrovo.length) {
-      ddtParsedItems = agrovo;
-      document.getElementById("ddtSupplierInput").value = "AGROVO";
-      renderDdtReviewRows();
-      return;
-    }
-  }
-
-  /* Altri fornitori, strutture diverse: lettore generico per riga,
-     indipendente dall'ordine delle colonne. Cerca nella riga data,
-     lotto (vicino alla data o dopo la parola LOTTO), codice (EAN o
-     parola+numero) e tiene come nome solo le parole rimaste, senza
-     quantità, prezzi e unità di misura. Si usa solo se il lettore
-     principale (formato Saima) trova poche righe complete. */
-  const completeCount = rows => rows.filter(r => r.name && r.lot && r.exp).length;
-  const rowsScore = rows => completeCount(rows) * 2 + rows.filter(r => r.code).length;
-  {
-    const generic = [];
-    const genericSeen = new Set();
-    const body = allLines.slice(startIdx, endIdx);
-    for (let li = 0; li < body.length; li++) {
-      let line = body[li].replace(/^#\s*/, "");
-      // Lotto/scandenza sulla riga sotto il prodotto: uniscile
-      const next = body[li + 1] || "";
-      if (!/\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}/.test(line) &&
-          /(LOTTO|LOT\.?|SCAD)/i.test(next)) {
-        line = line + " " + next;
-        li++;
-      }
-      if (/^(COD\.|DESCRIZIONE|LOTTO E SCADENZA|TOTALE|INFORMAZIONI)/i.test(line)) continue;
-      const dateM = line.match(/\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})\b/);
-      const expG = normExp(dateM ? dateM[1] : "");
-      let tokens = line.split(/\s+/).filter(Boolean)
-        .filter(t => !(dateM && t === dateM[1]));
-
-      // Lotto: dopo la parola LOTTO, oppure token prima della data
-      let lot = "";
-      const lotLabelIdx = tokens.findIndex(t => /^(LOTTO|LOT\.?|BATCH|PARTITA)[:\-]?$/i.test(t));
-      if (lotLabelIdx >= 0 && tokens[lotLabelIdx + 1]) {
-        lot = tokens[lotLabelIdx + 1].replace(/^[:\-]/, "").toUpperCase();
-        tokens.splice(lotLabelIdx, 2);
-      } else if (dateM) {
-        const beforeDate = line.slice(0, line.indexOf(dateM[1])).trim().split(/\s+/);
-        const cand = (beforeDate[beforeDate.length - 1] || "").replace(/[-–—]$/, "");
-        const cand2 = (beforeDate[beforeDate.length - 2] || "");
-        const lotCand = isLotToken(cand) ? cand : (isLotToken(cand2) ? cand2 : "");
-        if (lotCand && /\d/.test(lotCand) && !/^(KG|PZ|GR|LT|CT|CF)$/i.test(lotCand)) {
-          lot = lotCand.toUpperCase();
-          tokens = tokens.filter(t => t !== lotCand);
-        }
-      }
-      if (!lot) {
-        // Token tipo L26319 / ABC12345 in mezzo alla riga
-        const cand = tokens.find(t => /^[A-Z]{1,3}\d{4,}[A-Z0-9]*$/i.test(t));
-        if (cand) { lot = cand.toUpperCase(); tokens = tokens.filter(t => t !== cand); }
-      }
-      if (!lot) continue;
-
-      // Codice: EAN, oppure dopo COD/CODICE, oppure parola+numero all'inizio
-      let code = "";
-      const ean = tokens.find(t => /^\d{8,13}$/.test(t));
-      const codIdx = tokens.findIndex(t => /^(COD\.?|CODICE|ART\.?)[:\-]?$/i.test(t));
-      if (ean) { code = ean; tokens = tokens.filter(t => t !== ean); }
-      else if (codIdx >= 0 && tokens[codIdx + 1]) {
-        code = tokens[codIdx + 1].toUpperCase();
-        tokens.splice(codIdx, 2);
-      } else if (tokens.length > 2 && isCodeWord(tokens[0]) && isCodeSuffix(tokens[1])) {
-        code = `${tokens[0]} ${tokens[1]}`.toUpperCase();
-        tokens = tokens.slice(2);
-      }
-
-      // Nome: solo parole, senza UM/quantità/prezzi/etichette
-      const nameTokens = [];
-      for (let i = 0; i < tokens.length; i++) {
-        const t = tokens[i];
-        if (/^(SCAD\.?|SCADENZA|EXP\.?|Q\.?TA|QUANTITA|PREZZO|IMPORTO|SCONTO|UM|COLLI)[:\-]?$/i.test(t)) {
-          if (/^(Q\.?TA|QUANTITA|PREZZO|IMPORTO|SCONTO|COLLI)/i.test(t)) break;
-          continue;
-        }
-        if (/^(CT|KG|LT|CF)$/i.test(t) && /^\d/.test(tokens[i + 1] || "") &&
-            (/^[x×]$/i.test(tokens[i + 2] || "") || /^\d+[.,]\d{2,3}$/.test(tokens[i + 2] || ""))) break;
-        if (/^\d+[.,]\d{2,3}$/.test(t)) continue;      // prezzo
-        if (/^[|€$%]+$/.test(t)) continue;
-        nameTokens.push(t);
-      }
-      const name = cleanProductName(nameTokens);
-      if (!name || name.length < 3 || !/[A-Za-zÀ-ÿ]{3,}/.test(name)) continue;
-      const key = `${code}|${lot}`;
-      if (genericSeen.has(key)) continue;
-      genericSeen.add(key);
-      generic.push({ name, brand: detectedSupplier, code, lot, exp: expG });
-    }
-    if (rowsScore(generic) > rowsScore(extracted)) {
-      extracted.length = 0;
-      extracted.push(...generic);
-    }
-  }
-
-  ddtParsedItems = extracted.length ? extracted
-    : [{ name: "", brand: detectedSupplier, code: "", lot: "", exp: "" }];
+  ddtParsedItems = extracted.length ? extracted : [{ name: "", brand: detectedSupplier, code: "", lot: "", exp: "" }];
   renderDdtReviewRows();
 }
 
 function renderDdtReviewRows() {
-  const completeRows = ddtParsedItems.filter(it => it.name && it.code && it.lot && it.exp).length;
-  const incompleteRows = ddtParsedItems.length - completeRows;
-  document.getElementById("ddtItemsCount").textContent =
-    `${ddtParsedItems.length} · ${completeRows} complete` +
-    (incompleteRows ? ` · ⚠️ ${incompleteRows} da controllare (campi gialli)` : " · ✅ tutte complete");
+  document.getElementById("ddtItemsCount").textContent = ddtParsedItems.length;
   const container = document.getElementById("ddtItemsContainer");
   container.innerHTML = ddtParsedItems.map((item, idx) => `
     <div class="ddt-row-card">
@@ -1901,8 +1398,8 @@ function renderDdtReviewRows() {
       </div>
       <input type="text" placeholder="Nome Prodotto *" style="${item.name ? "" : "border:2px solid #f59e0b;background:#fffbeb;"}" value="${escapeHtml(item.name)}" onchange="ddtParsedItems[${idx}].name=this.value" />
       <div class="row-2">
-        <input type="text" placeholder="Fornitore" value="${escapeHtml(item.brand)}" onchange="ddtParsedItems[${idx}].brand=this.value" />
-        <input type="text" placeholder="Codice" value="${escapeHtml(item.code)}" style="font-family:monospace;" onchange="ddtParsedItems[${idx}].code=this.value" />
+        <input type="text" placeholder="Marca / Fornitore" value="${escapeHtml(item.brand)}" onchange="ddtParsedItems[${idx}].brand=this.value" />
+        <input type="text" placeholder="Codice Articolo / EAN" value="${escapeHtml(item.code)}" style="font-family:monospace;" onchange="ddtParsedItems[${idx}].code=this.value" />
       </div>
       <div class="row-2">
         <input type="text" placeholder="Lotto *" value="${escapeHtml(item.lot)}" style="font-family:monospace; font-weight:700; background:${item.lot ? "#f0fdf4" : "#fffbeb"};${item.lot ? "" : "border:2px solid #f59e0b;"}" onchange="ddtParsedItems[${idx}].lot=this.value" />
@@ -1925,13 +1422,6 @@ function removeDdtRow(idx) {
 
 async function confirmImportDdtItems() {
   const defaultSup = document.getElementById("ddtSupplierInput").value.trim() || "-";
-  const incomplete = ddtParsedItems.filter(it =>
-    !(it.name || "").trim() || !(it.lot || "").trim());
-  if (incomplete.length && !confirm(
-    `⚠️ ${incomplete.length} righe senza nome o senza lotto NON verranno caricate.\n` +
-    `Vuoi caricare solo le altre, oppure annullare e correggere i campi gialli?`)) {
-    return;
-  }
   let importedCount = 0;
 
   ddtParsedItems.forEach(item => {
@@ -2450,20 +1940,29 @@ async function saveProductionOnly() {
 }
 
 async function saveAndPrintPDF() {
-  if (!validateProductionBeforeSave()) return;
+  const printWin = window.open("", "_blank");
+  if (!validateProductionBeforeSave()) { if (printWin) printWin.close(); return; }
   await withProductionSaveLock("Registra e stampa", async () => {
     const raw = collectCurrentBatchObject();
     if (!raw) return;
     const { batch } = getOrCreateBatchNoDuplicate(raw);
     await saveStateToCloud();
-    printBatchSheet(batch);
+    printBatchSheet(batch, printWin);
   });
 }
 
-function printBatchSheet(batch) {
+function printBatchSheet(batch, printWin) {
+  const html = buildHaccpSheetHTML(batch);
+  const css = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).map(l => '<link rel="stylesheet" href="' + l.href + '">').join("");
+  if (printWin && !printWin.closed) {
+    printWin.document.open();
+    printWin.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Scheda ' + batch.finalLot + '</title>' + css + '<style>@page{size:A4;margin:8mm}body{margin:0;background:#fff}</style></head><body>' + html + '<script>window.onload=function(){setTimeout(function(){window.focus();window.print();},350)}<\/script></body></html>');
+    printWin.document.close();
+    return;
+  }
   document.body.className = "print-mode-a4";
-  document.getElementById("printSheet").innerHTML = buildHaccpSheetHTML(batch);
-  window.print();
+  document.getElementById("printSheet").innerHTML = html;
+  setTimeout(() => window.print(), 350);
 }
 
 async function saveAndDownloadDirectPDF() {
@@ -2541,8 +2040,9 @@ async function downloadBatchAsPDF(batch) {
   doc.line(M + W, tableTop - 8, M + W, y);
   doc.setFont("helvetica", "bold"); doc.setFontSize(9);
   doc.text(doc.splitTextToSize(formatDateIT(batch.prodDate), widths[4]), cols[4] + 1.5, tableTop + 6);
-  doc.setFontSize(13);
-  doc.text(doc.splitTextToSize(String(batch.finalLot || "-"), widths[5]), cols[5] + 1.5, tableTop + 8);
+  doc.setTextColor(0, 0, 0); doc.setFont("helvetica", "bold"); doc.setFontSize(26);
+  doc.text(String(batch.finalLot || "-"), cols[5] + widths[5] / 2 + 3, tableTop + tableH / 2, { angle: 90, align: "center" });
+  doc.setTextColor(0, 0, 0);
   // Firma
   y += 8;
   doc.rect(M, y, W, 16);
@@ -2701,6 +2201,7 @@ function labelBatchById(id) {
 }
 
 async function generatePeriodReportPDF(mode) {
+  const printWin = window.open("", "_blank");
   const monthVal = document.getElementById("reportMonthInput").value || getLocalTodayISO().slice(0, 7);
   const yearVal = document.getElementById("reportYearSelect").value || String(new Date().getFullYear());
   const prefix = mode === "month" ? monthVal : yearVal;
@@ -2708,6 +2209,7 @@ async function generatePeriodReportPDF(mode) {
 
   const matching = (state.batches || []).filter(b => (b.prodDate || "").startsWith(prefix));
   if (!matching.length) {
+    if (printWin) printWin.close();
     alert(`Nessuna produzione trovata per il periodo selezionato (${label}).`);
     return;
   }
@@ -2758,6 +2260,11 @@ async function generatePeriodReportPDF(mode) {
     </div>
   `;
   staging.style.cssText = "display:block; position:absolute; left:0; top:0; z-index:9999; width:1080px; margin:0 auto; padding:12px; background:#ffffff; color:#111827; box-sizing:border-box;";
+  if (printWin && !printWin.closed) {
+    printWin.document.open();
+    printWin.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Registro ASL ' + label + '</title><style>@page{size:A4 landscape;margin:8mm}body{margin:0;font-family:Arial,sans-serif}</style></head><body>' + staging.innerHTML + '<script>window.onload=function(){setTimeout(function(){window.focus();window.print();},350)}<\/script></body></html>');
+    printWin.document.close();
+  }
 
   await new Promise(r => requestAnimationFrame(() => setTimeout(r, 350)));
 
@@ -2895,17 +2402,10 @@ window.addEventListener("popstate", () => {
 
 window.addEventListener("DOMContentLoaded", async () => {
   initLogos();
-  ensureLogoutButton();
   ensureBaselineCatalog();
   renderAll();
   const initialTab = (location.hash || "#tab-prod").slice(1);
   if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
-  const accessToken = await getValidAccessToken();
-  if (!accessToken) {
-    showLoginOverlay();
-    return;
-  }
-  hideLoginOverlay();
   await loadStateFromCloud();
   renderAll();
   if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
