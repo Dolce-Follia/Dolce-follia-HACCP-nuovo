@@ -769,3 +769,11 @@ button:disabled{opacity:.65}
 .df-sheet .df-final-lot-number{transform:none;writing-mode:vertical-rl;text-orientation:mixed}
 .df-sheet .df-final-lot-hero{position:relative}
 .df-sheet .df-final-lot-number{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-90deg);writing-mode:horizontal-tb;white-space:nowrap}
+/* v29 stampa: stessa taratura del PDF scaricato (27/12/2026) —
+   data lavorazione mai sovrapposta al nome, intestazioni dentro
+   la propria colonna, lotto finale centrato nella colonna lotto */
+.df-sheet .df-prod-line{align-items:baseline}
+.df-sheet .df-prod-line>span:first-child{min-width:0}
+.df-sheet .df-prod-line>span:last-child{white-space:nowrap;flex-shrink:0}
+.df-sheet .df-paper-table thead th{overflow-wrap:normal;word-break:normal;white-space:nowrap;font-size:10pt}
+.df-sheet .df-paper-table th.df-th-prodotto{font-size:11pt}

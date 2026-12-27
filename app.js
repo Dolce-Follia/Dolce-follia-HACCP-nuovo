@@ -2823,34 +2823,60 @@ async function downloadBatchAsPDF(batch) {
   const titleW = doc.getTextWidth(title);
   doc.setLineWidth(0.35); doc.line(105 - titleW / 2, 57.6, 105 + titleW / 2, 57.6);
 
-  // Prodotto / Lavorazione del giorno
+  // Prodotto / Lavorazione del giorno: blocco data misurato e
+  // ancorato a destra, nome prodotto limitato allo spazio rimasto
+  // (prima etichetta e data si sovrapponevano, 27/12/2026).
   doc.setFontSize(13);
+  const lavLabel = "Lavorazione del giorno:";
+  const lavDate = formatDateIT(batch.prodDate);
+  doc.setFont("times", "bold");
+  const lavLabelW = doc.getTextWidth(lavLabel);
+  doc.setFont("times", "normal");
+  const lavDateW = doc.getTextWidth(lavDate);
+  const lavX = M + W - lavLabelW - 3 - lavDateW;
   doc.setFont("times", "bold"); doc.text("Prodotto:", M, 67);
   doc.setFont("times", "normal");
-  doc.text(doc.splitTextToSize(cleanDisplayText(batch.recipeName), 82).slice(0, 2), M + 24, 67);
-  doc.setFont("times", "bold");
-  doc.text("Lavorazione del giorno:", M + W - 62, 67);
-  doc.setFont("times", "normal");
-  doc.text(formatDateIT(batch.prodDate), M + W, 67, { align: "right" });
+  const nameMaxW = lavX - (M + 24) - 4;
+  let nameSize = 13;
+  let nameLines = doc.splitTextToSize(cleanDisplayText(batch.recipeName), nameMaxW);
+  while (nameLines.length > 2 && nameSize > 10) {
+    nameSize -= 0.5; doc.setFontSize(nameSize);
+    nameLines = doc.splitTextToSize(cleanDisplayText(batch.recipeName), nameMaxW);
+  }
+  doc.text(nameLines.slice(0, 2), M + 24, 67);
+  doc.setFontSize(13);
+  doc.setFont("times", "bold"); doc.text(lavLabel, lavX, 67);
+  doc.setFont("times", "normal"); doc.text(lavDate, M + W, 67, { align: "right" });
 
   // Tabella come il modulo: Prodotto | Marca | lotto | qt.prod. | data scadenza | lotto
   const cols = [M, M + 64.6, M + 98.8, M + 129.2, M + 148.2, M + 169.1];
   const widths = [64.6, 34.2, 30.4, 19, 20.9, 20.9];
-  const tableTop = 71;
+  // Se il nome prodotto va a capo, la tabella scende per non coprirlo
+  const tableTop = nameLines.length > 1 ? 74 : 71;
   doc.setLineWidth(0.4);
   doc.rect(M, tableTop, W, 13);
-  [1, 3, 4, 5].forEach(i => doc.line(cols[i], tableTop, cols[i], tableTop + 13));
+  // Divisori a tutta altezza solo tra i gruppi; dentro i gruppi
+  // (Marca|lotto, qt|scadenza|lotto) solo nella riga bassa
+  [1, 3].forEach(i => doc.line(cols[i], tableTop, cols[i], tableTop + 13));
   doc.line(cols[1], tableTop + 6.5, M + W, tableTop + 6.5);
-  doc.line(cols[2], tableTop + 6.5, cols[2], tableTop + 13);
+  [2, 4, 5].forEach(i => doc.line(cols[i], tableTop + 6.5, cols[i], tableTop + 13));
+  // Intestazioni centrate sulla propria colonna, carattere ridotto
+  // finché il testo sta dentro la colonna (niente sconfinamenti)
+  const headerText = (text, centerX, maxW, y) => {
+    let size = 11;
+    doc.setFont("times", "bolditalic"); doc.setFontSize(size);
+    while (doc.getTextWidth(text) > maxW && size > 7.5) { size -= 0.5; doc.setFontSize(size); }
+    doc.text(text, centerX, y, { align: "center" });
+  };
   doc.setFont("times", "bolditalic"); doc.setFontSize(11);
   doc.text("Prodotto", cols[0] + 2, tableTop + 5);
-  doc.text("lotto materie Prime", cols[1] + widths[1] + widths[2] / 2 - 17, tableTop + 5, { align: "center" });
-  doc.text("dati prodotto", cols[3] + (widths[3] + widths[4] + widths[5]) / 2, tableTop + 5, { align: "center" });
-  doc.text("Marca", cols[1] + widths[1] / 2, tableTop + 11.5, { align: "center" });
-  doc.text("lotto", cols[2] + widths[2] / 2, tableTop + 11.5, { align: "center" });
-  doc.text("qt.prod.", cols[3] + widths[3] / 2, tableTop + 11.5, { align: "center" });
-  doc.text("data scadenza", cols[4] + widths[4] / 2, tableTop + 11.5, { align: "center" });
-  doc.text("lotto", cols[5] + widths[5] / 2, tableTop + 11.5, { align: "center" });
+  headerText("lotto materie Prime", cols[1] + (widths[1] + widths[2]) / 2, widths[1] + widths[2] - 3, tableTop + 5);
+  headerText("dati prodotto", cols[3] + (widths[3] + widths[4] + widths[5]) / 2, widths[3] + widths[4] + widths[5] - 3, tableTop + 5);
+  headerText("Marca", cols[1] + widths[1] / 2, widths[1] - 2, tableTop + 11.5);
+  headerText("lotto", cols[2] + widths[2] / 2, widths[2] - 2, tableTop + 11.5);
+  headerText("qt.prod.", cols[3] + widths[3] / 2, widths[3] - 1.5, tableTop + 11.5);
+  headerText("data scadenza", cols[4] + widths[4] / 2, widths[4] - 1.5, tableTop + 11.5);
+  headerText("lotto", cols[5] + widths[5] / 2, widths[5] - 1.5, tableTop + 11.5);
 
   const rows = batch.ingredients || [];
   const totalSlots = Math.max(16, rows.length);
@@ -2876,14 +2902,37 @@ async function downloadBatchAsPDF(batch) {
   doc.line(M + W, bodyTop, M + W, tableBottom);
 
   // Dati prodotto uniti sulle righe: quantità, scadenza, lotto finale verticale
-  doc.setFont("times", "bold"); doc.setFontSize(12);
-  doc.text(doc.splitTextToSize(String(batch.qty || ""), widths[3] - 3),
-    cols[3] + widths[3] / 2, bodyTop + tableH / 2, { align: "center" });
-  doc.text(batch.expDate ? formatDateIT(batch.expDate) : "",
-    cols[4] + widths[4] / 2, bodyTop + tableH / 2, { align: "center" });
-  doc.setFont("helvetica", "bold"); doc.setFontSize(30);
-  doc.text(String(batch.finalLot || "-"), cols[5] + widths[5] / 2 + 3.5,
-    bodyTop + tableH / 2, { angle: 90, align: "center" });
+  const midY = bodyTop + tableH / 2;
+  doc.setFont("times", "bold"); doc.setFontSize(11);
+  const qtyLines = batch.qty ? doc.splitTextToSize(String(batch.qty), widths[3] - 2.5) : [];
+  if (qtyLines.length) {
+    doc.text(qtyLines, cols[3] + widths[3] / 2,
+      midY + 1.6 - (qtyLines.length - 1) * 2.3, { align: "center" });
+  }
+  if (batch.expDate) {
+    let expSize = 11.5;
+    doc.setFontSize(expSize);
+    const expText = formatDateIT(batch.expDate);
+    while (doc.getTextWidth(expText) > widths[4] - 3 && expSize > 8) { expSize -= 0.5; doc.setFontSize(expSize); }
+    doc.text(expText, cols[4] + widths[4] / 2, midY + 1.6, { align: "center" });
+  }
+  // Lotto finale verticale centrato NELLA colonna "lotto".
+  // ATTENZIONE jsPDF: con angle+align:"center" il testo ruotato
+  // viene spostato di mezza lunghezza a sinistra e in alto (cadeva
+  // nella colonna scadenza, prova di Cristian 27/12/2026).
+  // Formula verificata sul rendering: align:"left", x = centro
+  // colonna + mezza altezza maiuscole (~0,127 x corpo), y = centro
+  // tabella + mezza lunghezza del testo.
+  const finalLotText = String(batch.finalLot || "-");
+  let lotSize = 30;
+  doc.setFont("helvetica", "bold"); doc.setFontSize(lotSize);
+  while ((doc.getTextWidth(finalLotText) > tableH - 8 || lotSize * 0.243 > widths[5] - 3) && lotSize > 14) {
+    lotSize -= 1; doc.setFontSize(lotSize);
+  }
+  doc.text(finalLotText,
+    cols[5] + widths[5] / 2 + lotSize * 0.127,
+    midY + doc.getTextWidth(finalLotText) / 2,
+    { angle: 90, align: "left" });
 
   // Firma responsabile
   const fy = tableBottom + 12;
