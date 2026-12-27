@@ -1831,6 +1831,17 @@ function parseDdtText(text) {
       .slice(0, 80);
   };
 
+  /* Righe intestazione/cliente da scartare sempre (prova vera
+     27/12/2026: il generico aveva preso "415 A FI GIOVANNI pn ,"
+     con lotto tipo P.IVA). Un lotto di 11 cifre, o con S/O al posto
+     di 5/0 lungo 10-11, senza "Lotto:" vicino è una P.IVA, non un lotto.
+     I lotti Saima puri di 10 cifre restano validi. */
+  const isHeaderLine = s =>
+    /GIOVANNI|ADINOLFI|DOLCE\s*FOLLIA|P\.?\s?IVA|COD\.?\s?FISC|DESTINATARIO|INTESTAT/i.test(s || "");
+  const isPivaLikeLot = lot =>
+    /^\d{11}$/.test(lot || "") ||
+    ((lot || "").length >= 10 && /^[0-9]*[SO][0-9]{8,}$/i.test(lot || ""));
+
   const extracted = [];
   const seen = new Set();
 
@@ -1840,6 +1851,7 @@ function parseDdtText(text) {
       .replace(/^#\s*/, "")
       .replace(/(\S)\s*[-–—]\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/g, "$1 $2");
     if (/^(COD\.|DESCRIZIONE|LOTTO E SCADENZA)/i.test(line)) continue;
+    if (isHeaderLine(line)) continue;
 
     const dateMatch = line.match(/\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})\b/);
     const exp = normExp(dateMatch ? dateMatch[1] : "");
@@ -1883,6 +1895,8 @@ function parseDdtText(text) {
 
     const name = cleanProductName(found.nameTokens);
     if (!name || name.length < 3) continue;
+    if (isHeaderLine(name)) continue;
+    if (isPivaLikeLot(found.lot) && !/LOTTO\s*:/i.test(line)) continue;
     const key = `${found.code}|${found.lot}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1902,7 +1916,20 @@ function parseDdtText(text) {
      Nel PDF lotto/scadenza possono stare in fondo alla stessa riga.
      Le righe non alimentari non hanno lotto/scadenza: restano gialle.
      Apicella la scadenza la stampa, quindi se manca è da controllare. */
-  if (detectedSupplier === "APICELLA" || /APICELLA\s*(&|E)\s*ZITO/i.test(text)) {
+  /* Rilevamento robusto (prova vera 27/12/2026): sulla foto il nome
+     Apicella non è stato letto e il profilo non è scattato. Scatta
+     anche dai segnali di struttura: più codici XXX/YYY (barra letta
+     anche ' \ |) e/o "Cod. Lotto:" con "Scad", purché il fornitore
+     rilevato non sia un altro (Saima/Agrovo restano loro). */
+  const apCodeSignals = (text.match(/\b[A-Za-z]{2,4}\s*[\/\\|']\s*[A-Za-z0-9]{3,10}\b/g) || []).length;
+  const apLotSignals = (text.match(/(?:Cod\.?\s*)?Lotto\s*:/gi) || []).length;
+  const apScadSignals = (text.match(/\bScad\.?\b/gi) || []).length;
+  const looksApicella = (!detectedSupplier || detectedSupplier === "APICELLA") &&
+    (detectedSupplier === "APICELLA" || /APICELLA\s*(&|E)\s*ZITO/i.test(text) ||
+     apCodeSignals >= 2 ||
+     (apCodeSignals >= 1 && apLotSignals >= 1) ||
+     (apLotSignals >= 2 && apScadSignals >= 1));
+  if (looksApicella) {
     const apicella = [];
     const seenAp = new Set();
     const parseLotExp = s => {
@@ -1919,11 +1946,15 @@ function parseDdtText(text) {
     };
     for (let li = 0; li < allLines.length; li++) {
       const lineAp = allLines[li].replace(/^#\s*/, "").trim();
-      // Codice con barra (OCR può leggerla \ o |) attaccato o no alla descrizione
-      const codeM = lineAp.match(/^([A-Za-z]{2,4})\s*[\/\\|]\s*([A-Za-z0-9]{3,10})(.*)$/);
+      if (isHeaderLine(lineAp)) continue;
+      /* Codice con barra: l'OCR foto la legge anche ' \ | (prova vera:
+         "i BAR'QUARTARA QUARTI SC. ...") e può precederlo spazzatura.
+         Si cerca il codice ovunque a inizio riga e si normalizza in
+         BAR/QUARTARA, togliendolo dal nome. */
+      const codeM = lineAp.match(/(?:^|[^A-Za-z0-9])([A-Za-z]{2,4})\s*[\/\\|']\s*([A-Za-z0-9]{3,10})\b/);
       if (!codeM) continue;
       const code = `${codeM[1]}/${codeM[2]}`.toUpperCase();
-      let rest = (codeM[3] || "").trim();
+      let rest = lineAp.slice(codeM.index + codeM[0].length).trim();
       // Se codice e descrizione erano attaccati, rest può iniziare
       // con la coda della prima parola: la teniamo, si corregge in revisione.
       let { lot, exp } = parseLotExp(rest);
@@ -1933,7 +1964,7 @@ function parseDdtText(text) {
         .trim();
       // Lotto/scandenza sulla riga piccola sotto la descrizione
       const nextAp = (allLines[li + 1] || "").trim();
-      if (!lot && /(?:Cod\.?\s*)?Lotto\s*:/i.test(nextAp)) {
+      if (!lot && /(?:Cod\.?\s*)?Lotto\b/i.test(nextAp) && !isHeaderLine(nextAp)) {
         const below = parseLotExp(nextAp);
         lot = below.lot;
         if (!exp) exp = below.exp;
@@ -1942,9 +1973,12 @@ function parseDdtText(text) {
       // Taglia U.M. + quantità + prezzi in coda
       rest = rest.replace(/\s+(PZ|CF|KG|CT|LT|GR|ML)\s+\d+[.,]\d+\s+\d+[.,]\d+.*$/i, "").trim();
       rest = rest.replace(/\s+\d+[.,]\d{2,}.*$/, "").trim();
-      const name = rest.replace(/[|_]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, 80);
+      const name = rest.replace(/[|_]+/g, " ").replace(/\s{2,}/g, " ")
+        .replace(/^[^A-Za-zÀ-ÿ0-9]+/, "").replace(/[\s,;:]+$/, "").trim().slice(0, 80);
       if (!name || name.length < 3) continue;
       if (/^(CODICE|DESCRIZIONE|TOTALE|BANCA|TRASPORTO)/i.test(name)) continue;
+      if (isHeaderLine(name)) continue;
+      if (isPivaLikeLot(lot)) lot = "";
       const key = `${code}|${lot}`;
       if (seenAp.has(key)) continue;
       seenAp.add(key);
@@ -2031,6 +2065,7 @@ function parseDdtText(text) {
         li++;
       }
       if (/^(COD\.|DESCRIZIONE|LOTTO E SCADENZA|TOTALE|INFORMAZIONI)/i.test(line)) continue;
+      if (isHeaderLine(line)) continue;
       const dateM = line.match(/\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})\b/);
       const expG = normExp(dateM ? dateM[1] : "");
       let tokens = line.split(/\s+/).filter(Boolean)
@@ -2058,6 +2093,7 @@ function parseDdtText(text) {
         if (cand) { lot = cand.toUpperCase(); tokens = tokens.filter(t => t !== cand); }
       }
       if (!lot) continue;
+      if (isPivaLikeLot(lot) && lotLabelIdx < 0) continue;
 
       // Codice: EAN, oppure dopo COD/CODICE, oppure parola+numero all'inizio
       let code = "";
@@ -2088,6 +2124,7 @@ function parseDdtText(text) {
       }
       const name = cleanProductName(nameTokens);
       if (!name || name.length < 3 || !/[A-Za-zÀ-ÿ]{3,}/.test(name)) continue;
+      if (isHeaderLine(name)) continue;
       const key = `${code}|${lot}`;
       if (genericSeen.has(key)) continue;
       genericSeen.add(key);
