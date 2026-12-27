@@ -2702,8 +2702,10 @@ function buildHaccpSheetHTML(batch) {
 
       <table class="df-paper-table">
         <colgroup>
-          <col style="width:34%"><col style="width:18%"><col style="width:16%">
-          <col style="width:10%"><col style="width:11%"><col style="width:11%">
+          <!-- Larghezze colonne stampa: Prodotto | Marca | lotto | qt.prod. | data scadenza | lotto finale.
+               Scadenza allargata 11%->14% (27/12/2026 sera: in stampa la scritta usciva tagliata). -->
+          <col style="width:33%"><col style="width:17%"><col style="width:16%">
+          <col style="width:9%"><col style="width:14%"><col style="width:11%">
         </colgroup>
         <thead>
           <tr>
@@ -2787,8 +2789,62 @@ async function saveAndDownloadDirectPDF() {
 }
 
 async function downloadBatchAsPDF(batch) {
-  /* PDF scaricato con lo stesso layout del modulo cartaceo
-     "Scheda Lavorazione" (vedi buildHaccpSheetHTML). */
+  /* PDF scaricato IDENTICO alla stampa (richiesta di Cristian
+     27/12/2026 sera): il PDF nasce dalla STESSA scheda HTML di
+     buildHaccpSheetHTML() usata da printBatchSheet(), resa con
+     html2pdf (già usato dal report Registro ASL). Così layout,
+     colonne, intestazioni e lotto finale sono gli stessi e una
+     modifica alla scheda vale per stampa e PDF.
+     Se html2pdf non si carica o la resa fallisce, si usa il vecchio
+     PDF a coordinate (downloadBatchAsPDFLegacy) per non lasciare
+     Cristian senza PDF. */
+  const safeName = (batch.recipeName || "Prodotto").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const fileName = "Lotto_" + batch.finalLot + "_" + safeName + ".pdf";
+  let staging = null;
+  try {
+    if (typeof window.html2pdf !== "function") {
+      await new Promise((res, rej) => {
+        const sc = document.createElement("script");
+        sc.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
+        sc.onload = res; sc.onerror = rej;
+        document.head.appendChild(sc);
+      });
+    }
+    if (typeof window.html2pdf !== "function") throw new Error("html2pdf non disponibile");
+
+    // Scheda fuori schermo ma renderizzata, larga come la pagina
+    // stampata: A4 210mm - margini 10mm+10mm = 190mm.
+    staging = document.createElement("div");
+    staging.style.cssText = "position:absolute;left:0;top:0;z-index:-1;width:190mm;margin:0;padding:0;background:#ffffff;color:#000000;box-sizing:border-box;";
+    staging.innerHTML = buildHaccpSheetHTML(batch);
+    document.body.appendChild(staging);
+    // Aspetta layout/font prima della foto della scheda
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await new Promise(r => setTimeout(r, 150));
+
+    await window.html2pdf()
+      .set({
+        margin: [10, 10, 10, 10],
+        filename: fileName,
+        image: { type: "jpeg", quality: 0.98 },
+        html2canvas: { scale: 3, backgroundColor: "#ffffff", useCORS: true, logging: false },
+        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+        pagebreak: { mode: ["avoid-all"] }
+      })
+      .from(staging)
+      .save();
+  } catch (err) {
+    console.warn("PDF da scheda HTML fallito, uso il PDF di riserva:", err);
+    showToast("ℹ️ PDF generato in modalità compatibilità.");
+    await downloadBatchAsPDFLegacy(batch);
+  } finally {
+    if (staging) staging.remove();
+  }
+}
+
+async function downloadBatchAsPDFLegacy(batch) {
+  /* RISERVA: vecchio PDF disegnato a coordinate jsPDF, usato solo
+     se la generazione dalla scheda HTML fallisce. */
   if (!(window.jspdf && window.jspdf.jsPDF)) {
     await new Promise((res, rej) => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); }).catch(() => null);
   }

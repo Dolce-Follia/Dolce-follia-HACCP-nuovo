@@ -764,7 +764,7 @@ button:disabled{opacity:.65}
 .df-sheet .df-ing-name{font-size:10pt}
 .df-sheet .df-merged-cell{font-size:10.5pt;white-space:normal}
 .df-sheet .df-final-lot-hero{overflow:hidden}
-.df-sheet .df-final-lot-number{display:block;width:fit-content;margin:0 auto;font-size:27pt}
+.df-sheet .df-final-lot-number{display:block;width:fit-content;margin:0 auto;font-size:23pt} /* lotto finale stampa: 27pt->23pt su richiesta di Cristian 27/12/2026 sera; per ingrandirlo alza questo valore */
 .df-sheet .df-firma{margin-top:5mm;font-size:11.5pt}
 .df-sheet .df-final-lot-number{transform:none;writing-mode:vertical-rl;text-orientation:mixed}
 .df-sheet .df-final-lot-hero{position:relative}
@@ -777,3 +777,12 @@ button:disabled{opacity:.65}
 .df-sheet .df-prod-line>span:last-child{white-space:nowrap;flex-shrink:0}
 .df-sheet .df-paper-table thead th{overflow-wrap:normal;word-break:normal;white-space:nowrap;font-size:10pt}
 .df-sheet .df-paper-table th.df-th-prodotto{font-size:11pt}
+/* v29 stampa 27/12/2026 sera: "data scadenza" usciva tagliata sul foglio.
+   Colonna scadenza allargata in app.js (colgroup 11%->14%); qui intestazioni
+   dati prodotto un filo più piccole e padding laterale ridotto, così la
+   scritta sta intera e centrata nella colonna. Per ritoccare: font-size qui,
+   larghezze colonne nel <colgroup> di buildHaccpSheetHTML (app.js). */
+.df-sheet .df-paper-table thead th{padding-left:.8mm;padding-right:.8mm}
+.df-sheet .df-paper-table thead tr:last-child th:nth-child(3),
+.df-sheet .df-paper-table thead tr:last-child th:nth-child(4),
+.df-sheet .df-paper-table thead tr:last-child th:nth-child(5){font-size:9.5pt}
