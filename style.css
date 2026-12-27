@@ -713,3 +713,59 @@ nav button { min-height:58px; font-size:12px; }
   .row-2 { grid-template-columns:1fr; }
   .operator-grid { grid-template-columns:1fr; }
 }
+
+/* ===== v29: badge versione, DDT, ricerca inversa ===== */
+.app-version-badge{display:inline-block;margin-left:6px;padding:2px 8px;border-radius:999px;background:#334155;color:#fff;font-size:11px;font-weight:800;vertical-align:middle}
+.ddt-raw-toggle{width:100%;min-height:48px;font-size:14px;font-weight:700;margin-bottom:10px}
+.ddt-duplicate-alert{background:#fff7ed;border:2px solid #f97316;color:#9a3412;border-radius:10px;padding:8px 10px;font-size:13px;font-weight:700;margin-bottom:8px}
+.reverse-lot-box{border:2px solid #0369a1;background:#f0f9ff;border-radius:12px;padding:12px;margin-bottom:12px;font-size:14px}
+.reverse-lot-row{background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:8px;margin-top:6px}
+button:disabled{opacity:.65}
+
+/* ===== v29: Scheda Lavorazione identica al modulo cartaceo =====
+   Layout del Piano di Autocontrollo Dolce Follia (27/12/2026).
+   Classi .df-sheet e figlie: per ritoccare la scheda, parti da qui. */
+.df-sheet{background:#fff;color:#000;font-family:"Times New Roman",Times,serif;width:100%;box-sizing:border-box}
+.df-sheet .df-head{display:flex;justify-content:space-between;align-items:flex-start;gap:6mm}
+.df-sheet .df-brand-name{font-size:22pt;font-weight:700;letter-spacing:.5px;line-height:1.05}
+.df-sheet .df-brand-sub{font-size:13pt;font-style:italic;line-height:1.25}
+.df-sheet .df-modulistica{border:1.2px solid #000;padding:2mm 3mm;font-size:9.5pt;line-height:1.45;white-space:nowrap}
+.df-sheet .df-band{border:1.6px solid #000;text-align:center;margin:4mm auto 0;width:82%;padding:1.6mm 2mm;box-sizing:border-box}
+.df-sheet .df-band-main{font-size:15pt;font-weight:700;letter-spacing:1px}
+.df-sheet .df-band-sub{font-size:16pt;font-weight:700;border-width:1.2px;margin-top:2.5mm}
+.df-sheet .df-prod-line{display:flex;justify-content:space-between;gap:6mm;font-size:13pt;margin:5mm 0 3mm}
+.df-sheet .df-paper-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:10.5pt}
+.df-sheet .df-paper-table th,.df-sheet .df-paper-table td{border:1.2px solid #000;padding:1.2mm 2mm;vertical-align:top;overflow-wrap:anywhere;word-break:break-word}
+.df-sheet .df-paper-table thead th{font-style:italic;font-weight:700;text-align:center;font-size:11pt;vertical-align:middle}
+.df-sheet .df-paper-table th.df-th-prodotto{text-align:left;vertical-align:top}
+.df-sheet .df-paper-table tbody td{height:9mm}
+.df-sheet .df-ing-name{font-size:10.5pt;line-height:1.2}
+.df-sheet .df-ing-brand{font-size:10pt;line-height:1.2}
+.df-sheet .df-ing-lot{font-size:10.5pt;font-weight:700;line-height:1.2}
+.df-sheet .df-merged-cell{text-align:center;vertical-align:middle !important;font-size:12pt;font-weight:700}
+.df-sheet .df-final-lot-hero{background:#fff !important;text-align:center;vertical-align:middle !important;padding:2mm 1mm !important;border-left:1.2px solid #000 !important}
+.df-sheet .df-firma{margin-top:8mm;font-size:12pt}
+.df-sheet .df-firma-nome{font-weight:700;margin:0 4mm}
+.df-sheet.df-compact .df-paper-table tbody td{height:7mm}
+.df-sheet.df-compact .df-ing-name,.df-sheet.df-compact .df-ing-lot{font-size:9.5pt}
+.df-sheet.df-compact .df-ing-brand{font-size:9pt}
+.df-sheet.df-xcompact .df-paper-table tbody td{height:5.6mm}
+.df-sheet.df-xcompact .df-ing-name,.df-sheet.df-xcompact .df-ing-lot{font-size:8.5pt}
+.df-sheet.df-xcompact .df-ing-brand{font-size:8pt}
+/* v29 scheda cartacea: taratura una pagina A4 */
+@media print{body.print-mode-a4 #printSheet{padding:0;max-height:none;overflow:visible}}
+.df-sheet .df-brand-name{font-size:20pt}
+.df-sheet .df-brand-sub{font-size:12pt}
+.df-sheet .df-band{margin-top:3mm;padding:1.2mm 2mm}
+.df-sheet .df-band-main{font-size:14pt}
+.df-sheet .df-band-sub{font-size:15pt;margin-top:2mm}
+.df-sheet .df-prod-line{font-size:12pt;margin:4mm 0 2.5mm}
+.df-sheet .df-paper-table tbody td{height:8.2mm;padding:1mm 1.8mm}
+.df-sheet .df-ing-name{font-size:10pt}
+.df-sheet .df-merged-cell{font-size:10.5pt;white-space:normal}
+.df-sheet .df-final-lot-hero{overflow:hidden}
+.df-sheet .df-final-lot-number{display:block;width:fit-content;margin:0 auto;font-size:27pt}
+.df-sheet .df-firma{margin-top:5mm;font-size:11.5pt}
+.df-sheet .df-final-lot-number{transform:none;writing-mode:vertical-rl;text-orientation:mixed}
+.df-sheet .df-final-lot-hero{position:relative}
+.df-sheet .df-final-lot-number{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-90deg);writing-mode:horizontal-tb;white-space:nowrap}
