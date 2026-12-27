@@ -2788,21 +2788,46 @@ async function saveAndDownloadDirectPDF() {
   });
 }
 
+function isCanvasBlank(canvas) {
+  /* CONTROLLO ANTI-BIANCO (27/12/2026: PDF bianco sul telefono di
+     Cristian): campiona i pixel del canvas e dice se è (quasi)
+     tutto bianco. La scheda vera ha bordi e testo neri ovunque,
+     quindi i pixel non bianchi devono essere ben più dello 0,1%. */
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const w = canvas.width, h = canvas.height;
+    if (!ctx || !w || !h) return true;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const step = Math.max(1, Math.floor(Math.min(w, h) / 200));
+    let sampled = 0, nonWhite = 0;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const i = (y * w + x) * 4;
+        sampled++;
+        if (data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240) nonWhite++;
+      }
+    }
+    return sampled === 0 || (nonWhite / sampled) < 0.001;
+  } catch (e) {
+    return true; // se non riesco a controllare, non consegno alla cieca
+  }
+}
+
 async function downloadBatchAsPDF(batch) {
-  /* PDF scaricato IDENTICO alla stampa (richiesta di Cristian
-     27/12/2026 sera): il PDF nasce dalla STESSA scheda HTML di
-     buildHaccpSheetHTML() usata da printBatchSheet(), resa con
-     html2pdf (già usato dal report Registro ASL). Così layout,
-     colonne, intestazioni e lotto finale sono gli stessi e una
-     modifica alla scheda vale per stampa e PDF.
-     Se html2pdf non si carica o la resa fallisce, si usa il vecchio
-     PDF a coordinate (downloadBatchAsPDFLegacy) per non lasciare
-     Cristian senza PDF. */
+  /* PDF scaricato IDENTICO alla stampa: nasce dalla STESSA scheda
+     HTML di buildHaccpSheetHTML() usata da printBatchSheet().
+     Correzione 27/12/2026 sera (PDF BIANCO sul telefono): la scheda
+     NON va più fuori schermo con z-index:-1 (html2canvas su iOS la
+     rendeva bianca senza errore). Ora si mostra in un overlay
+     bianco visibile durante la cattura, scale 2 (limiti canvas
+     Safari), e prima di salvare si controlla che il canvas non sia
+     bianco: se lo è, scatta automaticamente il PDF di riserva a
+     coordinate (downloadBatchAsPDFLegacy). Mai un PDF bianco. */
   const safeName = (batch.recipeName || "Prodotto").replace(/[^a-zA-Z0-9_-]/g, "_");
   const fileName = "Lotto_" + batch.finalLot + "_" + safeName + ".pdf";
-  let staging = null;
+  let overlay = null;
   try {
-    if (typeof window.html2pdf !== "function") {
+    if (typeof window.html2pdf !== "function" || typeof window.html2canvas !== "function") {
       await new Promise((res, rej) => {
         const sc = document.createElement("script");
         sc.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
@@ -2810,35 +2835,50 @@ async function downloadBatchAsPDF(batch) {
         document.head.appendChild(sc);
       });
     }
-    if (typeof window.html2pdf !== "function") throw new Error("html2pdf non disponibile");
+    if (typeof window.html2canvas !== "function") throw new Error("html2canvas non disponibile");
+    const JsPDFCtor = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+    if (!JsPDFCtor) throw new Error("jsPDF non disponibile");
 
-    // Scheda fuori schermo ma renderizzata, larga come la pagina
-    // stampata: A4 210mm - margini 10mm+10mm = 190mm.
-    staging = document.createElement("div");
-    staging.style.cssText = "position:absolute;left:0;top:0;z-index:-1;width:190mm;margin:0;padding:0;background:#ffffff;color:#000000;box-sizing:border-box;";
-    staging.innerHTML = buildHaccpSheetHTML(batch);
-    document.body.appendChild(staging);
+    // Overlay VISIBILE a tutto schermo: la scheda si vede mentre
+    // viene fotografata, così html2canvas la rende davvero.
+    overlay = document.createElement("div");
+    overlay.style.cssText = "position:fixed;inset:0;z-index:99999;background:#ffffff;overflow:auto;-webkit-overflow-scrolling:touch;";
+    overlay.innerHTML =
+      '<div style="position:sticky;top:0;background:#111827;color:#fff;font-family:Arial,sans-serif;font-size:15px;font-weight:700;padding:12px 16px;">⏳ Generazione PDF…</div>' +
+      '<div class="df-pdf-capture" style="width:190mm;margin:0 auto;padding:0;background:#ffffff;color:#000000;box-sizing:border-box;">' +
+      buildHaccpSheetHTML(batch) + "</div>";
+    document.body.appendChild(overlay);
+    const sheetEl = overlay.querySelector(".df-pdf-capture");
     // Aspetta layout/font prima della foto della scheda
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    await new Promise(r => setTimeout(r, 150));
+    if (document.fonts && document.fonts.ready) { try { await document.fonts.ready; } catch (e) {} }
+    await new Promise(r => setTimeout(r, 250));
 
-    await window.html2pdf()
-      .set({
-        margin: [10, 10, 10, 10],
-        filename: fileName,
-        image: { type: "jpeg", quality: 0.98 },
-        html2canvas: { scale: 3, backgroundColor: "#ffffff", useCORS: true, logging: false },
-        jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-        pagebreak: { mode: ["avoid-all"] }
-      })
-      .from(staging)
-      .save();
+    const canvas = await window.html2canvas(sheetEl, {
+      scale: 2, backgroundColor: "#ffffff", useCORS: true, logging: false,
+      windowWidth: Math.max(760, sheetEl.scrollWidth + 40), scrollX: 0, scrollY: 0
+    });
+
+    // ANTI-BIANCO: se la resa è bianca, scarta e usa la riserva.
+    if (isCanvasBlank(canvas)) throw new Error("resa scheda bianca");
+
+    const doc = new JsPDFCtor({ unit: "mm", format: "a4", orientation: "portrait" });
+    const imgW = 190, maxH = 277;
+    let imgH = imgW * canvas.height / canvas.width;
+    let w = imgW;
+    if (imgH > maxH) { w = imgW * maxH / imgH; imgH = maxH; }
+    doc.addImage(canvas.toDataURL("image/jpeg", 0.98), "JPEG", (210 - w) / 2, 10, w, imgH);
+    // Ultimo controllo: un PDF vero con la scheda pesa molto più
+    // dei ~3 KB del PDF bianco visto il 27/12/2026.
+    const blob = doc.output("blob");
+    if (!blob || blob.size < 10000) throw new Error("PDF troppo leggero, probabile bianco");
+    doc.save(fileName);
   } catch (err) {
-    console.warn("PDF da scheda HTML fallito, uso il PDF di riserva:", err);
+    console.warn("PDF da scheda HTML fallito/bianco, uso il PDF di riserva:", err);
     showToast("ℹ️ PDF generato in modalità compatibilità.");
     await downloadBatchAsPDFLegacy(batch);
   } finally {
-    if (staging) staging.remove();
+    if (overlay) overlay.remove();
   }
 }
 
