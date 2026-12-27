@@ -68,31 +68,55 @@ async function authRequest(path, body, useToken) {
   try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
   if (!res.ok) {
     const msg = data.error_description || data.msg || data.message || data.error || `HTTP ${res.status}`;
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = res.status;
+    err.code = data.error_code || data.code || data.error || "";
+    throw err;
   }
   return data;
 }
 
+let authRefreshPromise = null;
 async function getValidAccessToken() {
+  // Un'altra scheda puo' aver rinnovato la sessione: rileggi sempre
+  // localStorage, cosi' non riusiamo un refresh token gia' ruotato
+  // (Supabase puo' trattarlo come riuso e revocare la sessione).
+  try {
+    const stored = JSON.parse(localStorage.getItem(AUTH_SESSION_KEY) || "null");
+    if (stored && stored.access_token) authSession = stored;
+  } catch (e) {}
   if (!authSession || !authSession.access_token) return null;
   const nowSec = Math.floor(Date.now() / 1000);
   if (authSession.expires_at && authSession.expires_at > nowSec + 60) {
     return authSession.access_token;
   }
   if (!authSession.refresh_token) { saveAuthSession(null); return null; }
-  try {
-    const data = await authRequest("token?grant_type=refresh_token", {
-      refresh_token: authSession.refresh_token
-    });
-    const renewed = normalizeAuthSession(data);
-    if (!renewed) throw new Error("Sessione non rinnovata");
-    if (!renewed.email) renewed.email = authSession.email || "";
-    saveAuthSession(renewed);
-    return renewed.access_token;
-  } catch (err) {
-    saveAuthSession(null);
-    return null;
-  }
+  // Rinnovo singolo: chiamate simultanee condividono la stessa richiesta,
+  // mai due refresh con lo stesso token.
+  if (authRefreshPromise) return authRefreshPromise;
+  const refreshToken = authSession.refresh_token;
+  const email = authSession.email || "";
+  authRefreshPromise = (async () => {
+    try {
+      const data = await authRequest("token?grant_type=refresh_token", {
+        refresh_token: refreshToken
+      });
+      const renewed = normalizeAuthSession(data);
+      if (!renewed) throw new Error("Sessione non rinnovata");
+      if (!renewed.email) renewed.email = email;
+      saveAuthSession(renewed);
+      return renewed.access_token;
+    } catch (err) {
+      // Solo un rifiuto vero di Supabase cancella la sessione.
+      // Un errore di rete momentaneo NON deve buttare fuori l'utente.
+      const rejected = err && (err.status === 400 || err.status === 401 || err.status === 403);
+      if (rejected) saveAuthSession(null);
+      return null;
+    } finally {
+      authRefreshPromise = null;
+    }
+  })();
+  return authRefreshPromise;
 }
 
 function ensureLoginOverlay() {
@@ -119,7 +143,7 @@ function ensureLoginOverlay() {
     </div>`;
   document.body.appendChild(overlay);
   const doLogin = async () => {
-    const email = document.getElementById("loginEmail").value.trim();
+    const email = document.getElementById("loginEmail").value.trim().toLowerCase();
     const password = document.getElementById("loginPassword").value;
     const errBox = document.getElementById("loginError");
     const btn = document.getElementById("loginButton");
@@ -142,9 +166,17 @@ function ensureLoginOverlay() {
       showToast("✅ Accesso riuscito");
     } catch (err) {
       const raw = String(err.message || err);
-      errBox.textContent = /invalid|credentials|grant/i.test(raw)
-        ? "Email o password non corretti. Controlla e riprova."
-        : "Accesso non riuscito: " + raw;
+      if (/invalid|credentials|grant/i.test(raw)) {
+        errBox.textContent = "Email o password non corretti. Controlla e riprova. (Dettaglio: " + raw + ")";
+      } else if (/not confirmed/i.test(raw)) {
+        errBox.textContent = "Email non confermata su Supabase: va confermata dalla dashboard. (Dettaglio: " + raw + ")";
+      } else if (/rate|too many/i.test(raw)) {
+        errBox.textContent = "Troppi tentativi: aspetta qualche minuto e riprova. (Dettaglio: " + raw + ")";
+      } else if (/failed to fetch|network|load failed/i.test(raw)) {
+        errBox.textContent = "Connessione non riuscita: controlla internet e riprova. (Dettaglio: " + raw + ")";
+      } else {
+        errBox.textContent = "Accesso non riuscito: " + raw;
+      }
       errBox.style.display = "block";
     } finally {
       btn.disabled = false;
@@ -187,8 +219,7 @@ function ensureLogoutButton() {
   const btn = document.createElement("button");
   btn.id = "logoutButton";
   btn.type = "button";
-  btn.className = "btn btn-sm";
-  btn.style.cssText = "background:#7f1d1d;color:#fff;padding:6px 9px;";
+  btn.className = "btn btn-sm header-action header-action-logout";
   btn.textContent = "Esci";
   btn.title = "Esci dall'app";
   btn.addEventListener("click", async () => {
@@ -386,6 +417,44 @@ function selectRecipeById(recId) {
 
 
 /* ================= MIGLIORIE v29 (27/12/2026) ================= */
+/* Header compatto: logo/titolo sopra, azioni uniformi sotto.
+   La struttura HTML resta quella esistente; qui aggiungiamo solo
+   classi e l'etichetta "Ricarica", senza cambiare le funzioni. */
+function ensureHeaderLayout() {
+  const header = document.querySelector("header");
+  if (!header) return;
+  header.classList.add("app-header");
+
+  const brand = header.querySelector(".header-logo-wrap");
+  if (brand) {
+    brand.classList.add("header-brand");
+    const titleWrap = brand.querySelector("h1")?.parentElement;
+    if (titleWrap) titleWrap.classList.add("header-title-wrap");
+  }
+
+  const operator = document.getElementById("currentOpBadge");
+  const actions = operator?.parentElement;
+  if (!actions) return;
+  actions.classList.add("header-actions");
+  actions.removeAttribute("style");
+
+  actions.querySelectorAll("button").forEach((button) => {
+    button.classList.add("header-action");
+    button.removeAttribute("style");
+    const action = button.getAttribute("onclick") || "";
+    if (action.includes("openVideoTour")) button.classList.add("header-action-guide");
+    if (action.includes("forceRefreshApp")) {
+      button.classList.add("header-action-refresh");
+      button.textContent = "🔄 Ricarica";
+      button.setAttribute("aria-label", "Ricarica e sincronizza il cloud");
+    }
+    if (button.id === "currentOpBadge") button.classList.add("header-action-operator");
+  });
+
+  // Le azioni devono stare sotto logo e titolo, mai in colonna a destra.
+  if (brand && actions.previousElementSibling !== brand) header.appendChild(actions);
+}
+
 function ensureVersionBadge() {
   if (document.getElementById("appVersionBadge")) return;
   const badge = document.createElement("span");
@@ -3409,15 +3478,22 @@ window.addEventListener("popstate", () => {
 });
 
 window.addEventListener("DOMContentLoaded", async () => {
-  initLogos();
-  ensureVersionBadge();
-  ensureDdtRawToggle();
-  ensureMonthlyCsvButton();
-  ensureLogoutButton();
-  ensureBaselineCatalog();
-  renderAll();
+  // Il controllo login deve partire anche se un pezzo di interfaccia
+  // dà errore: mai app aperta senza schermata di accesso.
+  try {
+    initLogos();
+    ensureHeaderLayout();
+    ensureVersionBadge();
+    ensureDdtRawToggle();
+    ensureMonthlyCsvButton();
+    ensureLogoutButton();
+    ensureBaselineCatalog();
+    renderAll();
+  } catch (e) { console.error("Avvio interfaccia:", e); }
   const initialTab = (location.hash || "#tab-prod").slice(1);
-  if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
+  try {
+    if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
+  } catch (e) {}
   const accessToken = await getValidAccessToken();
   if (!accessToken) {
     showLoginOverlay();
