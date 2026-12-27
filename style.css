@@ -894,3 +894,23 @@ button:disabled{opacity:.65}
 .df-sheet .df-paper-table thead tr:last-child th:nth-child(3),
 .df-sheet .df-paper-table thead tr:last-child th:nth-child(4),
 .df-sheet .df-paper-table thead tr:last-child th:nth-child(5){font-size:9.5pt}
+
+/* Banner offline (27/12/2026): modifiche in attesa di sincronizzazione.
+   Classe .offline-banner, creata da updateOfflineBanner() in app.js. */
+.offline-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 84px;
+  z-index: 190;
+  background: #7f1d1d;
+  color: #fff;
+  border: 2px solid #fecaca;
+  border-radius: 14px;
+  padding: 13px 14px;
+  font-size: 15px;
+  font-weight: 800;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(0,0,0,.35);
+  cursor: pointer;
+}

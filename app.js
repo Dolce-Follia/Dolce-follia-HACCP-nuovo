@@ -223,7 +223,10 @@ function ensureLogoutButton() {
   btn.textContent = "Esci";
   btn.title = "Esci dall'app";
   btn.addEventListener("click", async () => {
-    if (!confirm("Vuoi uscire dall'app? Per rientrare serviranno email e password.")) return;
+    const pendingLogout = typeof getPendingInfo === "function" ? getPendingInfo() : null;
+    if (!confirm(pendingLogout
+      ? `Hai ${pendingLogout.count} modifiche non ancora sincronizzate: restano sul telefono e partiranno al prossimo accesso. Vuoi uscire lo stesso?`
+      : "Vuoi uscire dall'app? Per rientrare serviranno email e password.")) return;
     try { await authRequest("logout", null, true); } catch (e) {}
     saveAuthSession(null);
     showLoginOverlay();
@@ -817,34 +820,267 @@ function ensureBaselineCatalog() {
   if (!state.lastLotSeqByDate || typeof state.lastLotSeqByDate !== "object") state.lastLotSeqByDate = {};
 }
 
+/* ================= OFFLINE (27/12/2026) =================
+   Schema cloud reale: UNA riga haccp_sync (id "main") con TUTTO lo
+   stato in JSON. Quindi la "coda" offline e' uno snapshot locale
+   completo + contatore modifiche: alla riconnessione scarichiamo
+   lo stato cloud, lo fondiamo con quello locale (unione per id di
+   produzioni/materie/ricette/lotti archiviati/log, cosi' due
+   telefoni offline non si cancellano le aggiunte) e ricarichiamo.
+   Limite onesto: le cancellazioni fatte offline possono ricomparire
+   se un altro telefono aveva ancora quel dato (unione, non
+   tombstone); le modifiche allo stesso record: vince il telefono
+   che sincronizza per ultimo su quel record. */
+const CACHE_KEY = "df_haccp_cache_v1";
+const PENDING_KEY = "df_haccp_pending_v1";
+let syncPendingPromise = null;
+
+function persistLocalState() {
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(state)); } catch (e) {}
+}
+
+function loadCachedState() {
+  try {
+    const cached = localStorage.getItem(CACHE_KEY);
+    if (!cached) return false;
+    const parsed = JSON.parse(cached);
+    if (!parsed || typeof parsed !== "object") return false;
+    state = {
+      operator: localStorage.getItem("df_local_operator") || parsed.operator || "Cristian",
+      operators: parsed.operators || [...DEFAULT_OPERATORS],
+      materials: parsed.materials || [],
+      recipes: parsed.recipes || [],
+      batches: parsed.history || parsed.batches || [],
+      auditLogs: parsed.auditLog || parsed.auditLogs || [],
+      archivedLots: parsed.archivedLots || [],
+      barcodeMap: parsed.barcodeMap || {},
+      lastLotSeqByDate: parsed.lastLotSeqByDate || {},
+      updatedAt: parsed.updatedAt || new Date().toISOString()
+    };
+    ensureBaselineCatalog();
+    return true;
+  } catch (e) { return false; }
+}
+
+function getPendingInfo() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PENDING_KEY) || "null");
+    if (p && p.count > 0) return p;
+  } catch (e) {}
+  return null;
+}
+
+function updateOfflineBanner() {
+  let banner = document.getElementById("offlineBanner");
+  const pending = getPendingInfo();
+  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+  if (!pending && !offline) {
+    if (banner) banner.remove();
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement("button");
+    banner.id = "offlineBanner";
+    banner.type = "button";
+    banner.className = "offline-banner";
+    banner.title = "Tocca per riprovare la sincronizzazione";
+    banner.addEventListener("click", () => { syncPendingChanges(); });
+    document.body.appendChild(banner);
+  }
+  const n = pending ? pending.count : 0;
+  banner.textContent = offline
+    ? `📴 Offline — ${n} ${n === 1 ? "modifica" : "modifiche"} in attesa di sincronizzazione`
+    : `⏳ ${n} ${n === 1 ? "modifica" : "modifiche"} da sincronizzare — tocca per inviare`;
+}
+
+function markPendingChange() {
+  const prev = getPendingInfo();
+  const info = {
+    count: (prev ? prev.count : 0) + 1,
+    since: prev ? prev.since : new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(info)); } catch (e) {}
+  persistLocalState();
+  setCloudBadge("offline", `📴 Offline (${info.count} in attesa)`);
+  updateOfflineBanner();
+  return info;
+}
+
+function clearPendingChanges() {
+  try { localStorage.removeItem(PENDING_KEY); } catch (e) {}
+  updateOfflineBanner();
+}
+
+function mergeById(localArr, cloudArr, keyFn) {
+  const map = new Map();
+  (cloudArr || []).forEach(item => { if (item) map.set(keyFn(item), item); });
+  (localArr || []).forEach(item => { if (item) map.set(keyFn(item), item); });
+  return Array.from(map.values());
+}
+
+function mergeMaterialLots(localMat, cloudMat) {
+  if (typeof normalizeMaterialStructure === "function") {
+    normalizeMaterialStructure(localMat);
+    normalizeMaterialStructure(cloudMat);
+  }
+  const clean = v => (!v || v === "-") ? "" : v;
+  const lotKey = l => [l.lot || "", clean(l.brand), clean(l.code)].join("|").toUpperCase();
+  const merged = { ...cloudMat, ...localMat };
+  const lots = mergeById(localMat.lots || [], cloudMat.lots || [], lotKey);
+  if (lots.length) merged.lots = lots;
+  return merged;
+}
+
+function mergeStates(local, cloudData) {
+  const cloud = {
+    operators: cloudData.operators || [],
+    materials: cloudData.materials || [],
+    recipes: cloudData.recipes || [],
+    batches: cloudData.history || cloudData.batches || [],
+    auditLogs: cloudData.auditLog || cloudData.auditLogs || [],
+    archivedLots: cloudData.archivedLots || [],
+    barcodeMap: cloudData.barcodeMap || {},
+    lastLotSeqByDate: cloudData.lastLotSeqByDate || {}
+  };
+  const materialsMap = new Map();
+  cloud.materials.forEach(m => { if (m && m.id) materialsMap.set(m.id, m); });
+  (local.materials || []).forEach(m => {
+    if (!m || !m.id) return;
+    materialsMap.set(m.id, materialsMap.has(m.id) ? mergeMaterialLots(m, materialsMap.get(m.id)) : m);
+  });
+  const batchKey = b => b.id || `${b.finalLot}|${b.prodDate}|${b.recipeName}`;
+  const batches = mergeById(local.batches, cloud.batches, batchKey)
+    .sort((a, b) => String(b.createdAt || b.prodDate || "").localeCompare(String(a.createdAt || a.prodDate || "")));
+  const lastLotSeqByDate = { ...cloud.lastLotSeqByDate };
+  Object.entries(local.lastLotSeqByDate || {}).forEach(([k, v]) => {
+    lastLotSeqByDate[k] = Math.max(lastLotSeqByDate[k] || 0, v || 0);
+  });
+  return {
+    operator: local.operator || "Cristian",
+    operators: Array.from(new Set([...(cloud.operators || []), ...(local.operators || [])])),
+    materials: Array.from(materialsMap.values()),
+    recipes: mergeById(local.recipes, cloud.recipes, r => r.id || r.name),
+    batches,
+    auditLogs: mergeById(local.auditLogs, cloud.auditLogs, l => l.id || (l.timestamp + l.action))
+      .sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || ""))).slice(0, 350),
+    archivedLots: mergeById(local.archivedLots, cloud.archivedLots,
+      a => a.id || `${a.materialId || a.materialName || ""}|${a.lot || ""}`),
+    barcodeMap: { ...cloud.barcodeMap, ...(local.barcodeMap || {}) },
+    lastLotSeqByDate,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function fetchCloudRow(accessToken) {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/haccp_sync?select=id,data,updated_at&order=updated_at.desc&limit=5`,
+    {
+      method: "GET",
+      cache: "no-store",
+      headers: {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": `Bearer ${accessToken}`,
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache"
+      }
+    }
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  const rows = await res.json();
+  return (rows || []).find(r => r && r.data && Object.keys(r.data).length > 0) || null;
+}
+
+async function pushStateToCloud(accessToken, stateToPush) {
+  const payloadData = { ...stateToPush, history: stateToPush.batches, auditLog: stateToPush.auditLogs };
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/haccp_sync`, {
+    method: "POST",
+    headers: {
+      "apikey": SUPABASE_ANON_KEY,
+      "Authorization": `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      "Prefer": "resolution=merge-duplicates,return=minimal"
+    },
+    body: JSON.stringify({ id: activeCloudRowId, data: payloadData, updated_at: stateToPush.updatedAt })
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+}
+
+/* Invia la coda offline: scarica il cloud, fonde, ricarica.
+   La coda si svuota SOLO dopo la conferma del cloud. */
+async function syncPendingChanges(options = {}) {
+  const pending = getPendingInfo();
+  if (!pending) { updateOfflineBanner(); return true; }
+  if (syncPendingPromise) return syncPendingPromise;
+  syncPendingPromise = (async () => {
+    const accessToken = await getValidAccessToken();
+    if (!accessToken) {
+      // Sessione salvata ma rete assente/token da rinnovare: la coda
+      // resta sul telefono, niente login forzato e niente perdite.
+      syncPendingPromise = null;
+      updateOfflineBanner();
+      return false;
+    }
+    setCloudBadge("syncing", "☁️ Sincronizzo...");
+    try {
+      const row = await fetchCloudRow(accessToken);
+      if (row) {
+        activeCloudRowId = row.id || activeCloudRowId;
+        state = mergeStates(state, row.data);
+        ensureBaselineCatalog();
+      }
+      state.updatedAt = new Date().toISOString();
+      await pushStateToCloud(accessToken, state);
+      persistLocalState();
+      clearPendingChanges();
+      lastCloudError = "";
+      setCloudBadge("", "☁️ Cloud Attivo");
+      if (!options.silent) showToast(`✅ Sincronizzato: ${pending.count} ${pending.count === 1 ? "modifica inviata" : "modifiche inviate"} al cloud.`);
+      return true;
+    } catch (err) {
+      lastCloudError = err.message || String(err);
+      if (/HTTP 401|HTTP 403/.test(lastCloudError)) {
+        saveAuthSession(null);
+        showLoginOverlay("Sessione scaduta: accedi di nuovo. Le modifiche in attesa restano sul telefono e partiranno dopo l'accesso.");
+      }
+      setCloudBadge("offline", `📴 Offline (${pending.count} in attesa)`);
+      updateOfflineBanner();
+      return false;
+    } finally {
+      syncPendingPromise = null;
+    }
+  })();
+  return syncPendingPromise;
+}
+
 async function loadStateFromCloud() {
+  // Con modifiche in attesa NON si scarica sopra lo stato locale:
+  // prima si sincronizza (merge), altrimenti si resta in locale.
+  if (getPendingInfo()) {
+    const synced = await syncPendingChanges({ silent: true });
+    if (!synced) {
+      loadCachedState();
+      updateOfflineBanner();
+      return false;
+    }
+  }
   const accessToken = await getValidAccessToken();
   if (!accessToken) {
+    if (authSession) {
+      // Sessione salvata ma token non rinnovabile senza rete:
+      // si entra offline con gli ultimi dati, niente login forzato.
+      loadCachedState();
+      setCloudBadge("offline", "📴 Offline (dati sul telefono)");
+      updateOfflineBanner();
+      return false;
+    }
     setCloudBadge("offline", "🔐 Accedi");
     showLoginOverlay();
     return false;
   }
   setCloudBadge("syncing", "☁️ Sincronizzo...");
   try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/haccp_sync?select=id,data,updated_at&order=updated_at.desc&limit=5`,
-      {
-        method: "GET",
-        cache: "no-store",
-        headers: {
-          "apikey": SUPABASE_ANON_KEY,
-          "Authorization": `Bearer ${accessToken}`,
-          "Cache-Control": "no-cache",
-          "Pragma": "no-cache"
-        }
-      }
-    );
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`HTTP ${res.status}: ${errTxt}`);
-    }
-    const rows = await res.json();
-    const validRow = (rows || []).find(r => r && r.data && Object.keys(r.data).length > 0);
+    const validRow = await fetchCloudRow(accessToken);
     if (validRow) {
       activeCloudRowId = validRow.id || "main";
       const cloudData = validRow.data;
@@ -862,14 +1098,16 @@ async function loadStateFromCloud() {
         updatedAt: validRow.updated_at || new Date().toISOString()
       };
       ensureBaselineCatalog();
-      localStorage.setItem("df_haccp_cache_v1", JSON.stringify(state));
+      persistLocalState();
       lastCloudError = "";
       setCloudBadge("", "☁️ Cloud Attivo");
-    } else {
-      activeCloudRowId = typeof CLOUD_ROW_ID !== "undefined" ? CLOUD_ROW_ID : "main";
-      ensureBaselineCatalog();
-      await saveStateToCloud(true);
+      updateOfflineBanner();
+      return true;
     }
+    activeCloudRowId = typeof CLOUD_ROW_ID !== "undefined" ? CLOUD_ROW_ID : "main";
+    ensureBaselineCatalog();
+    await saveStateToCloud(true);
+    return true;
   } catch (err) {
     lastCloudError = err.message || String(err);
     if (/HTTP 401|HTTP 403/.test(lastCloudError)) {
@@ -878,68 +1116,88 @@ async function loadStateFromCloud() {
       showLoginOverlay("Sessione scaduta o accesso non autorizzato. Accedi di nuovo.");
       return false;
     }
-    const cached = localStorage.getItem("df_haccp_cache_v1");
-    if (cached) {
-      try { state = JSON.parse(cached); } catch (e) {}
-    }
-    ensureBaselineCatalog();
-    setCloudBadge("offline", "⚠️ Offline (Locale)");
+    loadCachedState();
+    setCloudBadge("offline", "📴 Offline (dati sul telefono)");
+    updateOfflineBanner();
+    return false;
   }
 }
 
 async function saveStateToCloud(isInitial = false) {
   state.updatedAt = new Date().toISOString();
-  localStorage.setItem("df_haccp_cache_v1", JSON.stringify(state));
+  persistLocalState();
+  // Offline dichiarato dal telefono: in coda subito, senza attese.
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    markPendingChange();
+    return false;
+  }
+  // Se c'e' gia' una coda, si passa dal merge per non sovrascrivere
+  // il lavoro degli altri telefoni.
+  if (getPendingInfo()) {
+    markPendingChange();
+    return syncPendingChanges({ silent: true });
+  }
   const accessToken = await getValidAccessToken();
   if (!accessToken) {
+    markPendingChange();
+    if (authSession) {
+      // Token scaduto senza rete: resta dentro, modifica in coda.
+      setCloudBadge("offline", "📴 Offline (in attesa)");
+      return false;
+    }
     setCloudBadge("offline", "🔐 Accedi per salvare");
-    showLoginOverlay("Accedi per salvare i dati nel cloud.");
+    showLoginOverlay("Accedi per salvare i dati nel cloud. La modifica resta in attesa sul telefono.");
     return false;
   }
   setCloudBadge("syncing", "☁️ Salvataggio...");
   try {
-    const payloadData = {
-      ...state,
-      history: state.batches,
-      auditLog: state.auditLogs
-    };
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/haccp_sync`, {
-      method: "POST",
-      headers: {
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates,return=minimal"
-      },
-      body: JSON.stringify({
-        id: activeCloudRowId,
-        data: payloadData,
-        updated_at: state.updatedAt
-      })
-    });
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`HTTP ${res.status}: ${errTxt}`);
-    }
+    await pushStateToCloud(accessToken, state);
     lastCloudError = "";
     setCloudBadge("", isInitial ? "☁️ Cloud Attivo" : "☁️ Salvato nel Cloud");
+    updateOfflineBanner();
+    return true;
   } catch (err) {
     lastCloudError = err.message || String(err);
+    markPendingChange();
     if (/HTTP 401|HTTP 403/.test(lastCloudError)) {
       saveAuthSession(null);
       setCloudBadge("offline", "🔐 Accedi");
-      showLoginOverlay("Sessione scaduta o accesso non autorizzato. Accedi di nuovo: i dati restano salvati sul telefono.");
-      return false;
+      showLoginOverlay("Sessione scaduta o accesso non autorizzato. Accedi di nuovo: le modifiche restano in attesa sul telefono.");
     }
-    setCloudBadge("offline", "⚠️ Errore Cloud (Tocca)");
+    return false;
   }
 }
 
 async function forceRefreshApp() {
-  await loadStateFromCloud();
+  if (getPendingInfo()) {
+    const synced = await syncPendingChanges();
+    renderAll();
+    if (!synced) showToast("📴 Ancora offline: modifiche in attesa sul telefono, niente è andato perso.");
+    return;
+  }
+  const ok = await loadStateFromCloud();
   renderAll();
-  showToast("✅ Dati aggiornati dal Cloud!");
+  showToast(ok ? "✅ Dati aggiornati dal Cloud!" : "📴 Offline: stai usando i dati salvati sul telefono.");
 }
+
+/* Ritorno della rete: sincronizza da solo. Controllo periodico
+   ogni 30 secondi se resta qualcosa in coda (l'evento "online"
+   su iPhone non sempre scatta subito). */
+function setupOfflineSync() {
+  window.addEventListener("online", () => { updateOfflineBanner(); syncPendingChanges(); });
+  window.addEventListener("offline", () => { updateOfflineBanner(); });
+  setInterval(() => { if (getPendingInfo()) syncPendingChanges({ silent: true }); }, 30000);
+  updateOfflineBanner();
+}
+
+/* Service worker: permette di APRIRE l'app senza Internet
+   (pagina e file dalla cache del telefono, rete per prima quando
+   c'e'). Va caricato anche il file sw.js su GitHub, stessa cartella. */
+function registerOfflineShell() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+/* ================= FINE OFFLINE ================= */
 
 function switchTab(tabId, btnEl, updateHash = true) {
   ["tab-prod", "tab-lotti", "tab-ricette", "tab-storico"].forEach(id => {
@@ -3487,15 +3745,21 @@ window.addEventListener("DOMContentLoaded", async () => {
     ensureDdtRawToggle();
     ensureMonthlyCsvButton();
     ensureLogoutButton();
+    loadCachedState();
     ensureBaselineCatalog();
     renderAll();
+    setupOfflineSync();
+    registerOfflineShell();
   } catch (e) { console.error("Avvio interfaccia:", e); }
   const initialTab = (location.hash || "#tab-prod").slice(1);
   try {
     if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
   } catch (e) {}
   const accessToken = await getValidAccessToken();
-  if (!accessToken) {
+  if (!accessToken && !authSession) {
+    // Nessuna sessione salvata: serve il login (con Internet).
+    // Con sessione salvata si entra anche offline/token scaduto:
+    // loadStateFromCloud usa i dati sul telefono e la coda resta.
     showLoginOverlay();
     return;
   }
