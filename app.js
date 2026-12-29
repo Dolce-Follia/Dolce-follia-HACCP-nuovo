@@ -1442,6 +1442,13 @@ function renderRecipeSelect() {
   });
   if (prevVal && sorted.some(r => r.id === prevVal)) sel.value = prevVal;
   document.getElementById("topRecipeCount").textContent = q ? `${sorted.length} di ${allSorted.length}` : allSorted.length;
+  /* Ricerca con un solo risultato (es. scrivi "Pizza" e resta 1 ricetta):
+     la tendina mostra già quel nome, ma senza un tocco non parte il
+     "change" che carica gli ingredienti e il foglio restava vuoto.
+     Se il risultato è uno solo, carichiamo subito i suoi ingredienti. */
+  if (q && sorted.length === 1 && sel.value === sorted[0].id && prevVal !== sorted[0].id) {
+    loadRecipeIngredients();
+  }
 }
 
 function startNewProductionForm() {
@@ -3030,6 +3037,12 @@ function renderRecipesList() {
 }
 
 function useRecipeFromTab(recId) {
+  /* Se in Produzione c'è una ricerca attiva (es. "Pizza"), la tendina è
+     filtrata e la ricetta scelta qui potrebbe non esserci: puliamo la
+     ricerca e ricarichiamo l'elenco completo prima di selezionarla. */
+  const search = document.getElementById("recipeSearchInput");
+  if (search) search.value = "";
+  renderRecipeSelect();
   document.getElementById("recipeSelect").value = recId;
   loadRecipeIngredients();
   switchTab("tab-prod", document.querySelector("nav button"));
