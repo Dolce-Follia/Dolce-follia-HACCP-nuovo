@@ -8,6 +8,7 @@ let state = {
   archivedLots: [],
   barcodeMap: {},
   lastLotSeqByDate: {},
+  ingredientAliases: {},
   updatedAt: new Date().toISOString()
 };
 
@@ -26,7 +27,7 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 let isImportingDdt = false;
-const APP_VERSION = "v29";
+const APP_VERSION = "v38";
 
 /* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
    Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
@@ -470,6 +471,159 @@ function ensureVersionBadge() {
   else document.querySelector("header")?.appendChild(badge);
 }
 
+
+/* ================= ALIAS NOMI INGREDIENTI (v38, 29/12/2026) =================
+   Problema vero: in ricetta "Zucchero semolato", sul DDT Saima
+   "ZUCCHERO RAFFINATO WEIBZUCKER R10" lotto D764600. Erano due materie
+   prime diverse, quindi il lotto nuovo non usciva nella tendina.
+   Soluzione: nome canonico unico + alias. I lotti di tutti i nomi
+   equivalenti sono scegliibili dalla riga ricetta, e i nuovi DDT
+   entrano nella materia prima canonica gia' esistente.
+   La mappa e' modificabile dall'app (Lotti Ingresso > Alias nomi)
+   e salvata in state.ingredientAliases (cloud + offline). */
+const DEFAULT_INGREDIENT_ALIASES = {
+  "ZUCCHERO SEMOLATO": {
+    canonical: "Zucchero semolato",
+    aliases: ["Zucchero raffinato", "Zucchero fino", "Zucchero bianco",
+      "ZUCCHERO RAFFINATO WEIBZUCKER R10", "WEIBZUCKER", "RAFFINADE",
+      "Zucchero semolato fine", "Granulated sugar"]
+  },
+  "ZUCCHERO A VELO": {
+    canonical: "Zucchero a velo",
+    aliases: ["Zucchero impalpabile", "Zucchero a velo vanigliato"]
+  },
+  "FARINA 00": {
+    canonical: "Farina 00",
+    aliases: ["Farina tipo 00", "Farina di grano tenero 00", "Farina 00 per dolci"]
+  },
+  "UOVA FRESCHE": {
+    canonical: "Uova fresche",
+    aliases: ["Uova", "Uovo fresco", "Uova intere fresche"]
+  },
+  "LIEVITO DI BIRRA FRESCO": {
+    canonical: "Lievito di birra fresco",
+    aliases: ["Lievito fresco", "Lievito di birra in cubetti"]
+  },
+  "SALE FINO": {
+    canonical: "Sale fino",
+    aliases: ["Sale fino iodato", "Sale da cucina fino"]
+  }
+};
+function normalizeAliasKey(value) {
+  return cleanDisplayText(value, "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase().replace(/[^A-Z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function getIngredientAliasMap() {
+  if (!state.ingredientAliases || typeof state.ingredientAliases !== "object") state.ingredientAliases = {};
+  Object.entries(DEFAULT_INGREDIENT_ALIASES).forEach(([key, def]) => {
+    const cur = state.ingredientAliases[key];
+    if (!cur) { state.ingredientAliases[key] = JSON.parse(JSON.stringify(def)); return; }
+    cur.canonical = cur.canonical || def.canonical;
+    cur.aliases = Array.from(new Set([...(def.aliases || []), ...(cur.aliases || [])]));
+  });
+  return state.ingredientAliases;
+}
+/* Nome canonico se il nome e' un alias noto (anche dentro un nome DDT
+   lungo, es. "ZUCCHERO RAFFINATO WEIBZUCKER R10"), altrimenti null. */
+function canonicalIngredientName(name) {
+  const key = normalizeAliasKey(name);
+  if (!key) return null;
+  const map = getIngredientAliasMap();
+  let best = null;
+  Object.values(map).forEach(group => {
+    [group.canonical, ...(group.aliases || [])].forEach(alias => {
+      const ak = normalizeAliasKey(alias);
+      if (!ak) return;
+      const exact = key === ak;
+      const inside = (" " + key + " ").includes(" " + ak + " ");
+      if ((exact || inside) && (!best || ak.length > best.len)) {
+        best = { canonical: group.canonical, len: ak.length };
+      }
+    });
+  });
+  return best ? best.canonical : null;
+}
+function ingredientAliasGroupKey(name) {
+  const canonical = canonicalIngredientName(name);
+  return canonical ? normalizeAliasKey(canonical) : normalizeAliasKey(name);
+}
+function sameIngredientName(a, b) {
+  if (!a || !b) return false;
+  return ingredientAliasGroupKey(a) === ingredientAliasGroupKey(b);
+}
+function aliasesForIngredient(name) {
+  const canonical = canonicalIngredientName(name);
+  if (!canonical) return [];
+  const group = getIngredientAliasMap()[normalizeAliasKey(canonical)];
+  return group ? [group.canonical, ...(group.aliases || [])] : [canonical];
+}
+function rememberIngredientAlias(canonical, aliasName) {
+  const alias = cleanDisplayText(aliasName, "");
+  if (!canonical || !alias || sameIngredientName(canonical, alias) &&
+      normalizeAliasKey(canonical) === normalizeAliasKey(alias)) return;
+  const map = getIngredientAliasMap();
+  const key = normalizeAliasKey(canonical);
+  if (!map[key]) map[key] = { canonical, aliases: [] };
+  if (!map[key].aliases.some(a => normalizeAliasKey(a) === normalizeAliasKey(alias))) {
+    map[key].aliases.push(alias);
+  }
+}
+/* Materia prima esistente per nome ricetta/DDT, anche con nome diverso. */
+function findMaterialByIngredientName(name, materials) {
+  const list = materials || state.materials || [];
+  return list.find(m => normalizeAliasKey(m.name) === normalizeAliasKey(name))
+      || list.find(m => sameIngredientName(m.name, name))
+      || null;
+}
+/* Tutti i lotti attivi dei nomi equivalenti, con provenienza. */
+function collectAliasLots(material) {
+  if (!material) return [];
+  const out = [];
+  (state.materials || []).forEach(mat => {
+    if (mat.id !== material.id && !sameIngredientName(mat.name, material.name)) return;
+    normalizeMaterialStructure(mat);
+    (mat.lots || []).forEach(l => out.push({
+      ...l, _matId: mat.id, _matName: mat.name,
+      brand: l.brand || mat.brand || "-", code: l.code || mat.code || "-"
+    }));
+  });
+  return out;
+}
+function ingredientSearchMatches(material, query) {
+  const q = normalizeAliasKey(query);
+  if (!q) return true;
+  const hay = [material.name, material.brand, material.code,
+    canonicalIngredientName(material.name) || "",
+    ...aliasesForIngredient(material.name),
+    ...((material.lots || []).flatMap(l => [l.lot, l.brand, l.code, l.originalName || ""]))
+  ].map(normalizeAliasKey).join(" | ");
+  if (hay.includes(q)) return true;
+  const qCanonical = canonicalIngredientName(query);
+  return !!(qCanonical && sameIngredientName(material.name, qCanonical));
+}
+/* Modifica alias dal telefono: Lotti Ingresso > bottone Alias nomi. */
+async function editIngredientAliases(matId) {
+  const mat = state.materials.find(m => m.id === matId);
+  if (!mat) return;
+  const canonical = canonicalIngredientName(mat.name) || cleanDisplayText(mat.name);
+  const current = aliasesForIngredient(mat.name)
+    .filter(a => normalizeAliasKey(a) !== normalizeAliasKey(canonical));
+  const answer = prompt(
+    `Alias per "${canonical}"\n\nScrivi gli altri nomi dello stesso ingrediente, separati da virgola.\nEsempio: zucchero raffinato, zucchero fino, WEIBZUCKER\n\nLascia vuoto per cancellare gli alias aggiunti da te.`,
+    current.join(", "));
+  if (answer === null) return;
+  const map = getIngredientAliasMap();
+  const key = normalizeAliasKey(canonical);
+  map[key] = { canonical, aliases: answer.split(",").map(x => x.trim()).filter(Boolean) };
+  if (normalizeAliasKey(mat.name) !== key) rememberIngredientAlias(canonical, mat.name);
+  addAuditLog("Alias nomi ingrediente", `${canonical}: ${map[key].aliases.join(", ") || "nessun alias"}`);
+  await saveStateToCloud();
+  renderMaterialsTable();
+  loadRecipeIngredients();
+  showToast(`Alias salvati per ${canonical}.`);
+}
+
 function normalizeKey(value) {
   return cleanDisplayText(value, "").toUpperCase().replace(/\s+/g, " ").trim();
 }
@@ -818,6 +972,7 @@ function ensureBaselineCatalog() {
   if (!Array.isArray(state.archivedLots)) state.archivedLots = [];
   if (!state.barcodeMap || typeof state.barcodeMap !== "object") state.barcodeMap = {};
   if (!state.lastLotSeqByDate || typeof state.lastLotSeqByDate !== "object") state.lastLotSeqByDate = {};
+  getIngredientAliasMap();
 }
 
 /* ================= OFFLINE (27/12/2026) =================
@@ -855,6 +1010,7 @@ function loadCachedState() {
       archivedLots: parsed.archivedLots || [],
       barcodeMap: parsed.barcodeMap || {},
       lastLotSeqByDate: parsed.lastLotSeqByDate || {},
+      ingredientAliases: parsed.ingredientAliases || {},
       updatedAt: parsed.updatedAt || new Date().toISOString()
     };
     ensureBaselineCatalog();
@@ -941,7 +1097,8 @@ function mergeStates(local, cloudData) {
     auditLogs: cloudData.auditLog || cloudData.auditLogs || [],
     archivedLots: cloudData.archivedLots || [],
     barcodeMap: cloudData.barcodeMap || {},
-    lastLotSeqByDate: cloudData.lastLotSeqByDate || {}
+    lastLotSeqByDate: cloudData.lastLotSeqByDate || {},
+    ingredientAliases: cloudData.ingredientAliases || {}
   };
   const materialsMap = new Map();
   cloud.materials.forEach(m => { if (m && m.id) materialsMap.set(m.id, m); });
@@ -967,6 +1124,14 @@ function mergeStates(local, cloudData) {
     archivedLots: mergeById(local.archivedLots, cloud.archivedLots,
       a => a.id || `${a.materialId || a.materialName || ""}|${a.lot || ""}`),
     barcodeMap: { ...cloud.barcodeMap, ...(local.barcodeMap || {}) },
+    ingredientAliases: (() => {
+      const merged = JSON.parse(JSON.stringify(cloud.ingredientAliases || {}));
+      Object.entries(local.ingredientAliases || {}).forEach(([k, v]) => {
+        if (!merged[k]) merged[k] = v;
+        else merged[k].aliases = Array.from(new Set([...(merged[k].aliases || []), ...(v.aliases || [])]));
+      });
+      return merged;
+    })(),
     lastLotSeqByDate,
     updatedAt: new Date().toISOString()
   };
@@ -1095,6 +1260,7 @@ async function loadStateFromCloud() {
         archivedLots: cloudData.archivedLots || [],
         barcodeMap: cloudData.barcodeMap || {},
         lastLotSeqByDate: cloudData.lastLotSeqByDate || {},
+        ingredientAliases: cloudData.ingredientAliases || {},
         updatedAt: validRow.updated_at || new Date().toISOString()
       };
       ensureBaselineCatalog();
@@ -1376,7 +1542,7 @@ function buildRowFromMaterialId(id) {
   const mat = state.materials.find(m => m.id === id);
   if (!mat) return null;
   normalizeMaterialStructure(mat);
-  const sortedLots = sortLotsFifo(mat.lots || []);
+  const sortedLots = sortLotsFifo(collectAliasLots(mat));
   const latestLotObj = sortedLots.find(l => expiryStatus(l.exp, l.lot).level !== "expired") || sortedLots[0] || null;
   return {
     isSemi: false,
@@ -1386,7 +1552,8 @@ function buildRowFromMaterialId(id) {
     code: latestLotObj ? (latestLotObj.code || mat.code || "-") : (mat.code || "-"),
     lot: latestLotObj ? latestLotObj.lot : (mat.lot || "DA SCANSIONARE"),
     exp: latestLotObj ? (latestLotObj.exp || "-") : (mat.exp || "-"),
-    selectedLotId: latestLotObj ? latestLotObj.lotId : ""
+    selectedLotId: latestLotObj ? (latestLotObj._matId + "|" + latestLotObj.lotId) : "",
+    sourceMaterialName: latestLotObj ? latestLotObj._matName : mat.name
   };
 }
 
@@ -1415,16 +1582,17 @@ function renderProdIngredients() {
     const isMissing = !row.lot || row.lot === "DA SCANSIONARE";
     const status = expiryStatus(row.exp, row.lot);
     const mat = !row.isSemi ? state.materials.find(m => m.id === row.matId) : null;
-    const activeLots = mat && Array.isArray(mat.lots) ? mat.lots : [];
+    const activeLots = mat ? collectAliasLots(mat) : [];
 
     let multiLotHtml = "";
-    if (!row.isSemi && activeLots.length > 1) {
+    if (!row.isSemi && activeLots.length >= 1 && (activeLots.length > 1 || activeLots.some(l => l._matId !== row.matId))) {
       const fifoLots = sortLotsFifo(activeLots);
       const recommendedId = recommendedFifoLotId(activeLots);
       const options = fifoLots.map(l => {
         const sel = l.lot === row.lot && (l.brand || "-") === (row.brand || "-") ? "selected" : "";
         const rec = l.lotId === recommendedId ? "⭐ Consigliato (scade prima) • " : "";
-        return `<option value="${escapeHtml(l.lotId)}" ${sel}>${rec}${expiryStatus(l.exp, l.lot).label} • Lotto: ${escapeHtml(l.lot)} — ${escapeHtml(l.brand || mat.brand || "-")} (Scad. ${escapeHtml(l.exp || "-")})</option>`;
+        const aliasNote = l._matId !== row.matId ? ` • come ${escapeHtml(cleanDisplayText(l._matName))}` : "";
+        return `<option value="${escapeHtml(l._matId + "|" + l.lotId)}" ${sel}>${rec}${expiryStatus(l.exp, l.lot).label} • Lotto: ${escapeHtml(l.lot)} — ${escapeHtml(l.brand || mat.brand || "-")} (Scad. ${escapeHtml(l.exp || "-")})${aliasNote}</option>`;
       }).join("");
       multiLotHtml = `
         <div style="margin-top:6px;">
@@ -1507,14 +1675,16 @@ function selectActiveLotForRow(idx, lotId) {
   const row = currentRecipeRows[idx];
   if (!row) return;
   const mat = state.materials.find(m => m.id === row.matId);
-  if (!mat || !Array.isArray(mat.lots)) return;
-  const chosen = mat.lots.find(l => l.lotId === lotId);
+  if (!mat) return;
+  const chosen = collectAliasLots(mat).find(l =>
+    (l._matId + "|" + l.lotId) === lotId || l.lotId === lotId);
   if (chosen) {
     row.lot = chosen.lot;
     row.brand = chosen.brand || mat.brand || "-";
     row.code = chosen.code || mat.code || "-";
     row.exp = chosen.exp || "-";
-    row.selectedLotId = chosen.lotId;
+    row.selectedLotId = chosen._matId + "|" + chosen.lotId;
+    row.sourceMaterialName = chosen._matName;
     renderProdIngredients();
   }
 }
@@ -1607,7 +1777,7 @@ function filterQuickAddSelect() {
   sel.appendChild(placeholder);
   const sorted = [...state.materials]
     .filter(m => !isSuspiciousMaterialName(m.name))
-    .filter(m => !q || cleanDisplayText(m.name).toLowerCase().includes(q) || cleanDisplayText(m.brand,"").toLowerCase().includes(q))
+    .filter(m => ingredientSearchMatches(m, q))
     .sort((a, b) => cleanDisplayText(a.name).localeCompare(cleanDisplayText(b.name), "it"));
   sorted.forEach(m => {
     const opt = document.createElement("option");
@@ -1637,9 +1807,17 @@ async function confirmAddNewIng() {
   }
   const brand = document.getElementById("quickNewMatBrand").value.trim() || "-";
   const lot = document.getElementById("quickNewMatLot").value.trim() || "DA SCANSIONARE";
+  const existingAliasMat = findMaterialByIngredientName(name);
+  if (existingAliasMat) {
+    currentRecipeRows.push(buildRowFromMaterialId(existingAliasMat.id));
+    renderProdIngredients();
+    closeAddIngModal();
+    showToast(`"${name}" e' gia' in magazzino come ${existingAliasMat.name}: uso i suoi lotti.`);
+    return;
+  }
   const newMat = normalizeMaterialStructure({
     id: "m_custom_" + Date.now(),
-    name,
+    name: canonicalIngredientName(name) || name,
     brand,
     code: "-",
     lot,
@@ -1763,11 +1941,11 @@ async function saveMaterialLot() {
   }
   if (expiryStatus(exp, lot).level === "expired" && !confirm(`Attenzione: la scadenza ${exp} è già passata. Vuoi salvare lo stesso questo lotto?`)) return;
 
-  let mat = state.materials.find(m => m.name.toLowerCase() === name.toLowerCase());
+  let mat = findMaterialByIngredientName(name);
   if (!mat) {
     mat = normalizeMaterialStructure({
       id: "m_" + Date.now(),
-      name,
+      name: canonicalIngredientName(name) || name,
       brand,
       code,
       lot,
@@ -1883,7 +2061,7 @@ function renderMaterialsTable() {
         cleanDisplayText(l.brand,"").toLowerCase().includes(q) ||
         cleanDisplayText(l.code,"").toLowerCase().includes(q)
       );
-      return cleanDisplayText(m.name).toLowerCase().includes(q) || cleanDisplayText(m.brand,"").toLowerCase().includes(q) || inLots;
+      return ingredientSearchMatches(m, q) || inLots;
     })
     .sort((a, b) => {
       const as = isSuspiciousMaterialName(a.name), bs = isSuspiciousMaterialName(b.name);
@@ -1935,6 +2113,7 @@ function renderMaterialsTable() {
         ${lotsHtml}
         <div class="material-actions">
           <button class="btn btn-outline" onclick="prefillAddLotToMaterial('${m.id}')">➕ Aggiungi lotto / marca</button>
+          <button class="btn btn-outline" onclick="editIngredientAliases('${m.id}')">🔗 Alias nomi${canonicalIngredientName(m.name) && normalizeAliasKey(canonicalIngredientName(m.name)) !== normalizeAliasKey(m.name) ? " (= " + escapeHtml(canonicalIngredientName(m.name)) + ")" : ""}</button>
         </div>
       </article>`;
   }).join("");
@@ -2490,6 +2669,7 @@ function renderDdtReviewRows() {
       </div>
       ${dup ? `<div class="ddt-duplicate-alert">🔁 Già in magazzino: ${escapeHtml(cleanDisplayText(dup.materialName))} — lotto ${escapeHtml(cleanDisplayText(dup.lot))}. Se confermi, questa riga non verrà caricata due volte.</div>` : ""}
       <input type="text" placeholder="Nome Prodotto *" style="${item.name ? "" : "border:2px solid #f59e0b;background:#fffbeb;"}" value="${escapeHtml(item.name)}" onchange="updateDdtField(${idx},'name',this.value)" />
+      ${canonicalIngredientName(item.name) && normalizeAliasKey(canonicalIngredientName(item.name)) !== normalizeAliasKey(item.name) ? `<div style="font-size:11px;color:#166534;margin-top:2px;">🔗 In magazzino come <strong>${escapeHtml(canonicalIngredientName(item.name))}</strong> (stesso ingrediente, nome diverso sul DDT)</div>` : ""}
       <div class="row-2">
         <input type="text" placeholder="Fornitore" value="${escapeHtml(item.brand)}" onchange="updateDdtField(${idx},'brand',this.value)" />
         <input type="text" placeholder="Codice" value="${escapeHtml(item.code)}" style="font-family:monospace;" onchange="updateDdtField(${idx},'code',this.value)" />
@@ -2559,11 +2739,13 @@ async function confirmImportDdtItemsInner() {
     const exp = (item.exp || "").trim() || "-";
     if (findDdtDuplicate(item, defaultSup, state.materials)) { skippedDuplicates++; return; }
 
-    let mat = state.materials.find(m => m.name.toLowerCase() === name.toLowerCase());
+    const canonicalName = canonicalIngredientName(name);
+    let mat = findMaterialByIngredientName(name);
+    if (canonicalName) rememberIngredientAlias(canonicalName, name);
     if (!mat) {
       mat = normalizeMaterialStructure({
         id: "m_ddt_" + Date.now() + "_" + importedCount,
-        name,
+        name: canonicalName || name,
         brand,
         code,
         lot,
@@ -2580,6 +2762,7 @@ async function confirmImportDdtItemsInner() {
         brand,
         code,
         exp,
+        originalName: name,
         photo: "",
         addedAt: new Date().toISOString()
       });
