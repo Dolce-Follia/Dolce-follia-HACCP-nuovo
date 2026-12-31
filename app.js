@@ -9,6 +9,7 @@ let state = {
   barcodeMap: {},
   lastLotSeqByDate: {},
   ingredientAliases: {},
+  paperSheetsImportV39: false,
   updatedAt: new Date().toISOString()
 };
 
@@ -27,7 +28,7 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 let isImportingDdt = false;
-const APP_VERSION = "v38";
+const APP_VERSION = "v39";
 
 /* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
    Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
@@ -951,6 +952,158 @@ function showLastCloudError() {
   }
 }
 
+
+/* ================= FOGLI CARTACEI 31/12/2026 (v39) =================
+   Cristian ha fotografato 8 Schede Lavorazione cartacee (6 torte
+   semifreddo del 09/12/2026, Panettone Classico 08/12/2026,
+   Panettone Gocce di Cioccolato 19/11/2026) e ha confermato le
+   letture il 31/12/2026: si aggiungono ricette e schede con i
+   lotti scritti sui fogli, quantita' e scadenza vuote, firma
+   Cristian. Importazione una sola volta (flag nello stato) e
+   senza doppioni: ricette/materie riconosciute per nome, schede
+   per id fisso o ricetta+lotto finale+data. Se una ricetta o una
+   materia esiste gia', si riusa e si aggiungono solo gli
+   ingredienti/lotti mancanti. */
+let paperImportPendingSave = false;
+const PAPER_SHEETS_V39 = [
+  { id:"semifreddo-oreo", name:"Semifreddo Oreo (anche trancetto)", prodDate:"2026-12-09", finalLot:"091226", ingredients:[
+    ["Panna","Debic","10HGWP9"],["Formaggio","Debic","23012027"],["Zucchero","Diamant","L0764700"],
+    ["Colla di pesce","Bloom 170","66385"],["Pasta Oreo","Nordpol","U7A41501"],
+    ["Biscotto Oreo","Originale","OPAG153421"],["Pasta frolla","Burro","021226"],["Grassa","IRCA","26300046"]] },
+  { id:"semifreddo-sette-veli", name:"Semifreddo Sette Veli", prodDate:"2026-12-09", finalLot:"091226", ingredients:[
+    ["Panna","Debic","10HGWP9"],["Formaggio","Debic","23012027"],["Colla di pesce","Bloom 170","66385"],
+    ["Zucchero","Diamant","L0764700"],["Cioccolato fondente","Chocovic","2610572548"],
+    ["Nutella","IRCA","26I3F00241162"],["Pasta nocciola","Elenka","L260707"],
+    ["Liquore Rhum","Valbruna","L0019826"],["Grassa","IRCA","26300046"],["Nutella nocciola","GLF","26235"]] },
+  { id:"semifreddo-kinder-bueno", name:"Semifreddo Kinder Bueno", prodDate:"2026-12-09", finalLot:"091226", ingredients:[
+    ["Panna","Debic","10HGWP9"],["Formaggio","Debic","23012027"],["Colla di pesce","Bloom 170","66385"],
+    ["Zucchero","Diamant","L0764700"],["Pasta nocciola","Elenka","L260707"],
+    ["Nutella nocciola","GLF","26235"],["Nutella","IRCA","26I3F00241162"]] },
+  { id:"cheesecake-limone", name:"Cheesecake Limone", prodDate:"2026-12-09", finalLot:"091226", ingredients:[
+    ["Panna","Debic","10HGWP9"],["Formaggio","Debic","23012027"],["Colla di pesce","Bloom 170","66385"],
+    ["Zucchero","Diamant","L0764700"],["Pasta frolla","Burro","021226"],
+    ["Polpa limone","Boiron","N225035AA"],["Pasta limone","Elenka","L260102"]] },
+  { id:"panettone-classico", name:"Panettone Classico", prodDate:"2026-12-08", finalLot:"081226", ingredients:[
+    ["Goldenmix","Braims","10095114"],["Naturvis","Braims","10103851"],
+    ["Farina panettone","Passini","17072026"],["Burro","Corman","L26296"],
+    ["Zucchero","Diamant","L0764700"],["Tuorli","Aia","L05442196"],
+    ["Aroma panettone","Modearome","L231870"],["Aroma vaniglina","","L230675"],
+    ["Canditi","Cesarin","26161"],["Uvetta","",""],["Granella di zucchero","Pinin Pero","2025"]] },
+  { id:"panettone-gocce-cioccolato", name:"Panettone Gocce di Cioccolato", prodDate:"2026-11-19", finalLot:"191126", ingredients:[
+    ["Goldenmix","Braims","10095114"],["Naturvis","Braims","10103851"],
+    ["Farina panettone","Passini","17072026"],["Burro","Corman","L26296"],
+    ["Zucchero","Diamant","L0764700"],["Tuorli","Aia","L05442196"],
+    ["Gocce di cioccolato","Callebaut","2531853072"],
+    ["Aroma panettone","Modearome","L231870"],["Aroma vaniglina","","L230675"]] },
+  { id:"semifreddo-limone", name:"Semifreddo Limone", prodDate:"2026-12-09", finalLot:"091226", ingredients:[
+    ["Panna","Debic","10HGWP9"],["Formaggio","Debic","23012027"],["Colla di pesce","Bloom 170","66385"],
+    ["Zucchero","Diamant","L0764700"],["Pasta frolla","Burro","021226"],
+    ["Pasta limone","Elenka","L260102"],["Pan di Spagna","","081226"],
+    ["Liquore limone","Ruffini","A26052026"],["Glassa limone","Cover","26P074"]] },
+  { id:"semifreddo-cocco-nutella", name:"Semifreddo Cocco e Nutella", prodDate:"2026-12-09", finalLot:"091226", ingredients:[
+    ["Panna","Debic","10HGWP9"],["Formaggio","Debic","23012027"],["Colla di pesce","Bloom 170","66385"],
+    ["Zucchero","Diamant","L0764700"],["Nutella","IRCA","26I3F00241162"],
+    ["Pasta cocco","La Preferita","L507408"],["Farina di cocco","Genova","26051"],
+    ["Pasta frolla","Burro","021226"],["Pan di Spagna","Tronchetto","091226"],
+    ["Liquore cocco","Ruffini","A17032025"]] }
+];
+
+function paperSlug(value) {
+  return normalizeAliasKey(value).toLowerCase().replace(/\s+/g, "-");
+}
+
+function importPaperSheetsV39() {
+  if (state.paperSheetsImportV39) return 0;
+  if (!Array.isArray(state.materials)) state.materials = [];
+  if (!Array.isArray(state.recipes)) state.recipes = [];
+  if (!Array.isArray(state.batches)) state.batches = [];
+  let added = 0;
+
+  PAPER_SHEETS_V39.forEach(sheet => {
+    const rows = sheet.ingredients.map(([name, brand, lot]) => {
+      // "Zucchero" del foglio = zucchero semolato del magazzino (alias v38);
+      // prova anche il nome senza "di" (Colla di pesce / Colla pesce).
+      const lookupNames = [name, name.replace(/\s+di\s+/i, " ")];
+      if (normalizeAliasKey(name) === "ZUCCHERO") lookupNames.unshift("Zucchero semolato");
+      let mat = null;
+      for (const candidate of lookupNames) {
+        mat = findMaterialByIngredientName(candidate);
+        if (mat) break;
+      }
+      if (!mat) {
+        const matName = normalizeAliasKey(name) === "ZUCCHERO" ? "Zucchero semolato" : name;
+        mat = normalizeMaterialStructure({
+          id: "mat_paper_" + paperSlug(matName), name: matName,
+          brand: brand || "-", code: "-", lot: "DA SCANSIONARE", exp: "-", lots: []
+        });
+        state.materials.push(mat);
+        added++;
+      }
+      normalizeMaterialStructure(mat);
+      let lotId = "";
+      if (lot) {
+        const existingLot = (mat.lots || []).find(l => normalizeKey(l.lot) === normalizeKey(lot));
+        if (existingLot) {
+          lotId = existingLot.lotId || "";
+        } else {
+          lotId = "lot_paper_" + paperSlug(name) + "_" + paperSlug(lot);
+          const lotObj = { lotId, lot, brand: brand || "-", code: "-", exp: "-",
+            photo: "", addedAt: sheet.prodDate + "T11:00:00.000Z" };
+          // In testa se ci sono lotti piu' recenti: il lotto del foglio
+          // resta nello storico senza diventare quello principale.
+          if (mat.lots.length) mat.lots.unshift(lotObj); else mat.lots.push(lotObj);
+          syncPrimaryMaterialFields(mat);
+          added++;
+        }
+      }
+      return { isSemi: false, matId: mat.id, name, brand: brand || "-", code: "-",
+        lot: lot || "-", exp: "-",
+        selectedLotId: lotId ? (mat.id + "|" + lotId) : "", sourceMaterialName: name };
+    });
+
+    let rec = state.recipes.find(r => normalizeAliasKey(r.name) === normalizeAliasKey(sheet.name));
+    if (!rec) {
+      rec = { id: "r_paper_" + sheet.id, name: sheet.name, materialIds: [] };
+      state.recipes.push(rec);
+      added++;
+    }
+    if (!Array.isArray(rec.materialIds)) rec.materialIds = [];
+    rows.forEach(row => {
+      if (!rec.materialIds.includes(row.matId)) { rec.materialIds.push(row.matId); added++; }
+    });
+
+    const batchId = "batch_paper_" + sheet.id;
+    const existingBatch = state.batches.find(b => b.id === batchId ||
+      (b.finalLot === sheet.finalLot && b.prodDate === sheet.prodDate &&
+       normalizeAliasKey(b.recipeName) === normalizeAliasKey(sheet.name)));
+    if (!existingBatch) {
+      state.batches.push({
+        id: batchId, recipeId: rec.id, recipeName: sheet.name,
+        prodDate: sheet.prodDate, finalLot: sheet.finalLot, qty: "", expDate: "",
+        operator: "Cristian", createdAt: sheet.prodDate + "T11:00:00.000Z",
+        ingredients: rows
+      });
+      added++;
+    }
+  });
+
+  state.batches.sort((a, b) =>
+    String(b.createdAt || b.prodDate || "").localeCompare(String(a.createdAt || a.prodDate || "")));
+  state.paperSheetsImportV39 = true;
+  if (added > 0) {
+    paperImportPendingSave = true;
+    if (!Array.isArray(state.auditLogs)) state.auditLogs = [];
+    if (!state.auditLogs.some(l => l.id === "log_paper_sheets_v39")) {
+      state.auditLogs.unshift({
+        id: "log_paper_sheets_v39", timestamp: new Date().toISOString(),
+        operator: "Cristian", action: "Importazione fogli cartacei",
+        details: "Aggiunte 8 ricette e 8 schede dai fogli fotografati il 31/12/2026 (semifreddi 091226, panettoni 081226 e 191126), senza scadenza"
+      });
+    }
+  }
+  return added;
+}
+
 function ensureBaselineCatalog() {
   const existingMatIds = new Set((state.materials || []).map(m => m.id));
   DEFAULT_MATERIALS.forEach(defMat => {
@@ -973,6 +1126,7 @@ function ensureBaselineCatalog() {
   if (!state.barcodeMap || typeof state.barcodeMap !== "object") state.barcodeMap = {};
   if (!state.lastLotSeqByDate || typeof state.lastLotSeqByDate !== "object") state.lastLotSeqByDate = {};
   getIngredientAliasMap();
+  importPaperSheetsV39();
 }
 
 /* ================= OFFLINE (27/12/2026) =================
@@ -1011,6 +1165,7 @@ function loadCachedState() {
       barcodeMap: parsed.barcodeMap || {},
       lastLotSeqByDate: parsed.lastLotSeqByDate || {},
       ingredientAliases: parsed.ingredientAliases || {},
+      paperSheetsImportV39: !!parsed.paperSheetsImportV39,
       updatedAt: parsed.updatedAt || new Date().toISOString()
     };
     ensureBaselineCatalog();
@@ -1098,7 +1253,8 @@ function mergeStates(local, cloudData) {
     archivedLots: cloudData.archivedLots || [],
     barcodeMap: cloudData.barcodeMap || {},
     lastLotSeqByDate: cloudData.lastLotSeqByDate || {},
-    ingredientAliases: cloudData.ingredientAliases || {}
+    ingredientAliases: cloudData.ingredientAliases || {},
+    paperSheetsImportV39: !!cloudData.paperSheetsImportV39
   };
   const materialsMap = new Map();
   cloud.materials.forEach(m => { if (m && m.id) materialsMap.set(m.id, m); });
@@ -1133,6 +1289,7 @@ function mergeStates(local, cloudData) {
       return merged;
     })(),
     lastLotSeqByDate,
+    paperSheetsImportV39: !!(local.paperSheetsImportV39 || cloud.paperSheetsImportV39),
     updatedAt: new Date().toISOString()
   };
 }
@@ -1261,10 +1418,16 @@ async function loadStateFromCloud() {
         barcodeMap: cloudData.barcodeMap || {},
         lastLotSeqByDate: cloudData.lastLotSeqByDate || {},
         ingredientAliases: cloudData.ingredientAliases || {},
+        paperSheetsImportV39: !!cloudData.paperSheetsImportV39,
         updatedAt: validRow.updated_at || new Date().toISOString()
       };
       ensureBaselineCatalog();
       persistLocalState();
+      if (paperImportPendingSave) {
+        paperImportPendingSave = false;
+        await saveStateToCloud();
+        showToast("✅ Aggiunte le 8 ricette e le 8 schede dai fogli cartacei.");
+      }
       lastCloudError = "";
       setCloudBadge("", "☁️ Cloud Attivo");
       updateOfflineBanner();
@@ -3961,6 +4124,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
   hideLoginOverlay();
   await loadStateFromCloud();
+  if (paperImportPendingSave) {
+    paperImportPendingSave = false;
+    await saveStateToCloud();
+  }
   renderAll();
   if (["tab-prod","tab-lotti","tab-ricette","tab-storico"].includes(initialTab)) switchTab(initialTab, null, false);
 });
