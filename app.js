@@ -28,7 +28,7 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 let isImportingDdt = false;
-const APP_VERSION = "v40";
+const APP_VERSION = "v41";
 
 /* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
    Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
@@ -1146,9 +1146,20 @@ const PENDING_KEY = "df_haccp_pending_v1";
 let syncPendingPromise = null;
 
 let localStorageFullWarned = false;
+function slimStateForLocalCache() {
+  /* Copia leggera per il telefono/computer: senza foto Base64
+     (restano nel cloud). Chiave photo rimossa, non svuotata,
+     cosi' al merge offline la foto del cloud non si perde. */
+  const slim = JSON.parse(JSON.stringify(state));
+  (slim.materials || []).forEach(mat => {
+    delete mat.photo;
+    (mat.lots || []).forEach(lot => { delete lot.photo; });
+  });
+  return slim;
+}
 function persistLocalState() {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(state));
+    localStorage.setItem(CACHE_KEY, JSON.stringify(slimStateForLocalCache()));
   } catch (e) {
     console.warn("Salvataggio locale fallito:", e);
     if (!localStorageFullWarned && typeof showToast === "function") {
@@ -1248,7 +1259,14 @@ function mergeMaterialLots(localMat, cloudMat) {
   const clean = v => (!v || v === "-") ? "" : v;
   const lotKey = l => [l.lot || "", clean(l.brand), clean(l.code)].join("|").toUpperCase();
   const merged = { ...cloudMat, ...localMat };
+  if (!merged.photo && cloudMat.photo) merged.photo = cloudMat.photo;
   const lots = mergeById(localMat.lots || [], cloudMat.lots || [], lotKey);
+  lots.forEach(lot => {
+    if (!lot.photo) {
+      const cloudLot = (cloudMat.lots || []).find(l => lotKey(l) === lotKey(lot));
+      if (cloudLot && cloudLot.photo) lot.photo = cloudLot.photo;
+    }
+  });
   if (lots.length) merged.lots = lots;
   return merged;
 }
