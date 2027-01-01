@@ -28,7 +28,7 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 let isImportingDdt = false;
-const APP_VERSION = "v39";
+const APP_VERSION = "v40";
 
 /* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
    Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
@@ -167,17 +167,18 @@ function ensureLoginOverlay() {
       renderAll();
       showToast("✅ Accesso riuscito");
     } catch (err) {
+      console.error("Login:", err);
       const raw = String(err.message || err);
       if (/invalid|credentials|grant/i.test(raw)) {
-        errBox.textContent = "Email o password non corretti. Controlla e riprova. (Dettaglio: " + raw + ")";
+        errBox.textContent = "Email o password non corretti. Controlla e riprova.";
       } else if (/not confirmed/i.test(raw)) {
-        errBox.textContent = "Email non confermata su Supabase: va confermata dalla dashboard. (Dettaglio: " + raw + ")";
+        errBox.textContent = "Email non ancora confermata: chiedi a Cristian.";
       } else if (/rate|too many/i.test(raw)) {
-        errBox.textContent = "Troppi tentativi: aspetta qualche minuto e riprova. (Dettaglio: " + raw + ")";
+        errBox.textContent = "Troppi tentativi: aspetta qualche minuto e riprova.";
       } else if (/failed to fetch|network|load failed/i.test(raw)) {
-        errBox.textContent = "Connessione non riuscita: controlla internet e riprova. (Dettaglio: " + raw + ")";
+        errBox.textContent = "Connessione assente: controlla Wi-Fi o dati e riprova.";
       } else {
-        errBox.textContent = "Accesso non riuscito: " + raw;
+        errBox.textContent = "Accesso non riuscito. Riprova tra poco.";
       }
       errBox.style.display = "block";
     } finally {
@@ -1144,8 +1145,17 @@ const CACHE_KEY = "df_haccp_cache_v1";
 const PENDING_KEY = "df_haccp_pending_v1";
 let syncPendingPromise = null;
 
+let localStorageFullWarned = false;
 function persistLocalState() {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(state)); } catch (e) {}
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn("Salvataggio locale fallito:", e);
+    if (!localStorageFullWarned && typeof showToast === "function") {
+      localStorageFullWarned = true;
+      showToast("⚠️ Memoria del telefono piena: la copia offline non si aggiorna. Avvisa Cristian.");
+    }
+  }
 }
 
 function loadCachedState() {
@@ -1868,41 +1878,77 @@ function removeProdRow(idx) {
   showToast("Ingrediente rimosso dalla scheda.");
 }
 
-async function editRowLotManual(idx) {
+function editRowLotManual(idx) {
   const row = currentRecipeRows[idx];
   if (!row) return;
-  const newLot = prompt(`Inserisci il lotto effettivo per "${row.name}":`, row.lot === "DA SCANSIONARE" ? "" : row.lot);
-  if (newLot === null) return;
-  const cleanLot = newLot.trim();
-  if (!cleanLot) return;
-  const newExp = prompt(`Scadenza / TMC per "${row.name}" (opzionale):`, row.exp === "-" ? "" : row.exp);
-  row.lot = cleanLot;
-  if (newExp !== null && newExp.trim()) row.exp = newExp.trim();
-
-  if (!row.isSemi && row.matId) {
-    const mat = state.materials.find(m => m.id === row.matId);
-    if (mat) {
-      normalizeMaterialStructure(mat);
-      const existing = mat.lots.find(l => l.lot.toLowerCase() === cleanLot.toLowerCase() && (l.brand || "-") === (row.brand || "-"));
-      if (existing) {
-        if (row.exp && row.exp !== "-") existing.exp = row.exp;
-      } else {
-        mat.lots.push({
-          lotId: "lot_" + Date.now(),
-          lot: cleanLot,
-          brand: row.brand || mat.brand || "-",
-          code: row.code || mat.code || "-",
-          exp: row.exp || "-",
-          photo: "",
-          addedAt: new Date().toISOString()
-        });
-      }
-      syncPrimaryMaterialFields(mat);
-      addAuditLog("Aggiornamento Lotto", `${mat.name}: lotto ${cleanLot}`);
-      await saveStateToCloud();
-    }
+  let modal = document.getElementById("easyLotModal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "easyLotModal";
+    modal.style.cssText = "position:fixed;inset:0;z-index:9990;background:rgba(15,23,42,.6);display:flex;align-items:flex-end;justify-content:center;padding:12px;";
+    modal.innerHTML =
+      '<div style="background:#fff;border-radius:18px;padding:20px 18px;width:100%;max-width:460px;box-shadow:0 20px 45px rgba(0,0,0,.35);">' +
+      '<h3 id="easyLotTitle" style="margin:0 0 14px;font-size:18px;color:#0f172a;"></h3>' +
+      '<label style="display:block;font-weight:700;font-size:14px;margin-bottom:4px;">Numero di lotto</label>' +
+      '<input id="easyLotValue" type="text" placeholder="Es. L26319" style="width:100%;margin-bottom:12px;font-size:16px;min-height:50px;" />' +
+      '<label style="display:block;font-weight:700;font-size:14px;margin-bottom:4px;">Data di scadenza (facoltativa)</label>' +
+      '<input id="easyLotExp" type="date" style="width:100%;margin-bottom:8px;font-size:16px;min-height:50px;" />' +
+      '<div id="easyLotErr" style="display:none;color:#b91c1c;background:#fef2f2;padding:10px;border-radius:10px;font-size:14px;margin-bottom:10px;"></div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;">' +
+      '<button type="button" id="easyLotCancel" class="btn btn-outline" style="min-height:50px;">Annulla</button>' +
+      '<button type="button" id="easyLotSave" class="btn" style="background:#b45309;color:#fff;border:0;min-height:50px;">Salva lotto</button>' +
+      '</div></div>';
+    document.body.appendChild(modal);
   }
-  renderProdIngredients();
+  document.getElementById("easyLotTitle").textContent = "Modifica lotto: " + cleanDisplayText(row.name, "");
+  const lotInput = document.getElementById("easyLotValue");
+  const expInput = document.getElementById("easyLotExp");
+  const errBox = document.getElementById("easyLotErr");
+  lotInput.value = (!row.lot || row.lot === "DA SCANSIONARE") ? "" : row.lot;
+  const parsedExp = parseExpiryDate(row.exp);
+  expInput.value = parsedExp
+    ? parsedExp.getFullYear() + "-" + String(parsedExp.getMonth() + 1).padStart(2, "0") + "-" + String(parsedExp.getDate()).padStart(2, "0")
+    : "";
+  errBox.style.display = "none";
+  modal.style.display = "flex";
+  setTimeout(() => lotInput.focus(), 50);
+  document.getElementById("easyLotCancel").onclick = () => { modal.style.display = "none"; };
+  document.getElementById("easyLotSave").onclick = async () => {
+    const cleanLot = lotInput.value.trim();
+    if (!cleanLot) {
+      errBox.textContent = "Scrivi prima il numero di lotto.";
+      errBox.style.display = "block";
+      return;
+    }
+    row.lot = cleanLot;
+    if (expInput.value) row.exp = formatDateIT(expInput.value);
+    if (!row.isSemi && row.matId) {
+      const mat = state.materials.find(m => m.id === row.matId);
+      if (mat) {
+        normalizeMaterialStructure(mat);
+        const existing = mat.lots.find(l => l.lot.toLowerCase() === cleanLot.toLowerCase() && (l.brand || "-") === (row.brand || "-"));
+        if (existing) {
+          if (row.exp && row.exp !== "-") existing.exp = row.exp;
+        } else {
+          mat.lots.push({
+            lotId: "lot_" + Date.now(),
+            lot: cleanLot,
+            brand: row.brand || mat.brand || "-",
+            code: row.code || mat.code || "-",
+            exp: row.exp || "-",
+            photo: "",
+            addedAt: new Date().toISOString()
+          });
+        }
+        syncPrimaryMaterialFields(mat);
+        addAuditLog("Aggiornamento Lotto", mat.name + ": lotto " + cleanLot);
+        await saveStateToCloud();
+      }
+    }
+    modal.style.display = "none";
+    renderProdIngredients();
+    showToast("✅ Lotto aggiornato");
+  };
 }
 
 async function saveCurrentRecipeChanges() {
@@ -2925,7 +2971,7 @@ async function confirmImportDdtItemsInner() {
       state.materials.push(mat);
     } else {
       normalizeMaterialStructure(mat);
-      if (mat.lots.some(l => cleanDisplayText(l.lot,"").toLowerCase() === lot.toLowerCase() && cleanDisplayText(l.brand).toLowerCase() === brand.toLowerCase())) return;
+      if (mat.lots.some(l => cleanDisplayText(l.lot,"").toLowerCase() === lot.toLowerCase() && cleanDisplayText(l.brand).toLowerCase() === brand.toLowerCase())) { skippedDuplicates++; return; }
       mat.lots.push({
         lotId: "lot_" + Date.now() + "_" + importedCount,
         lot,
@@ -3307,7 +3353,6 @@ function getOrCreateBatchNoDuplicate(batch) {
     existing.expDate = batch.expDate || existing.expDate;
     existing.operator = batch.operator;
     existing.ingredients = batch.ingredients;
-    saveStateToCloud();
     return { batch: existing, isNew: false };
   }
 
@@ -3319,7 +3364,6 @@ function getOrCreateBatchNoDuplicate(batch) {
   }
   addAuditLog("Registrazione Produzione", `${batch.recipeName} — Lotto ${batch.finalLot} (${batch.ingredients.length} ingr.)`);
   rememberRecentRecipe(batch.recipeId);
-  saveStateToCloud();
   return { batch, isNew: true };
 }
 
@@ -3439,7 +3483,7 @@ async function saveProductionOnly() {
 
 async function saveAndPrintPDF() {
   const printWin = window.open("", "_blank");
-  if (!validateProductionBeforeSave()) return;
+  if (!validateProductionBeforeSave()) { if (printWin) printWin.close(); return; }
   await withProductionSaveLock("Registra e stampa", async () => {
     const raw = collectCurrentBatchObject();
     if (!raw) return;
@@ -3908,6 +3952,7 @@ async function generatePeriodReportPDF(mode) {
 
   const matching = (state.batches || []).filter(b => (b.prodDate || "").startsWith(prefix));
   if (!matching.length) {
+    if (printWin) printWin.close();
     alert(`Nessuna produzione trovata per il periodo selezionato (${label}).`);
     return;
   }
