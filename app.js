@@ -29,7 +29,7 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 let isImportingDdt = false;
-const APP_VERSION = "v43";
+const APP_VERSION = "v44";
 
 /* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
    Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
@@ -801,8 +801,9 @@ function renderDashboard() {
   // v43: avvisi magazzino in fondo alla pagina Produzione, parte superiore pulita.
   // L'avviso sul singolo lotto resta sulla riga ingrediente quando si usa quel lotto.
   const tabProd = document.getElementById("tab-prod");
-  if (tabProd && box.parentElement !== tabProd) {
+  if (tabProd && !document.getElementById("warehouseAlertsCard")) {
     const wrap = document.createElement("div");
+    wrap.id = "warehouseAlertsCard";
     wrap.className = "card";
     wrap.innerHTML = '<div class="card-title">Controllo magazzino</div>';
     wrap.appendChild(box);
