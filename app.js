@@ -29,7 +29,7 @@ let isSavingProduction = false;
 let toastTimer = null;
 let lastArchivedLotUndo = null;
 let isImportingDdt = false;
-const APP_VERSION = "v42";
+const APP_VERSION = "v43";
 
 /* ================= LOGIN SUPABASE (aggiunto 25/12/2026) =================
    Nessuna registrazione dall'app: gli utenti li crea Cristian dalla
@@ -798,6 +798,16 @@ function renderDashboard() {
   if (alerts.suspicious) parts.push(`<button class="dashboard-alert warning" onclick="switchTab('tab-lotti')">🧹 ${alerts.suspicious} voci da correggere perché il nome non è chiaro</button>`);
   if (!parts.length) parts.push(`<div class="dashboard-alert ok">🟢 Nessun avviso importante in magazzino</div>`);
   box.innerHTML = parts.join("");
+  // v43: avvisi magazzino in fondo alla pagina Produzione, parte superiore pulita.
+  // L'avviso sul singolo lotto resta sulla riga ingrediente quando si usa quel lotto.
+  const tabProd = document.getElementById("tab-prod");
+  if (tabProd && box.parentElement !== tabProd) {
+    const wrap = document.createElement("div");
+    wrap.className = "card";
+    wrap.innerHTML = '<div class="card-title">Controllo magazzino</div>';
+    wrap.appendChild(box);
+    tabProd.appendChild(wrap);
+  }
   const recent = getRecentRecipeIds().map(id => state.recipes.find(r => r.id === id)).filter(Boolean).slice(0,5);
   const recentBox = document.getElementById("recentRecipesBox");
   recentBox.innerHTML = recent.length ? `<div class="recent-title">Ultime ricette usate</div><div class="recent-recipes">${recent.map(r => `<button class="btn recent-recipe-btn" onclick="selectRecipeById('${r.id}')">${escapeHtml(cleanDisplayText(r.name))}</button>`).join("")}</div>` : "";
